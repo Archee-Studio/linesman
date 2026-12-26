@@ -1,0 +1,17 @@
+[package]
+name = "linesman-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "linesman"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+linesman-core = { path = "../linesman-core" }
+serde_json.workspace = true

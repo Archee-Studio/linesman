@@ -1,0 +1,109 @@
+# Cheats
+
+Ways to get points without doing the work, tried on the grader before and after it was rebuilt. "Before" is what the
+same cheat scored on the grader that came before 0.0.1. The part and review rows were run on its Python version, the
+others on its first Rust version. A dash means it was not tried there. Every "now" is a test in
+`crates/linesman-core/tests`, so a cheat that comes back breaks the build.
+
+Three numbers in one cell are the small, medium and large drive, or folds with 2, 6 and 10 bends.
+
+## drive
+
+| Cheat | Before | Now |
+|---|---|---|
+| Right numbers, every sheet a scribble with the right words | 1 / 1 / 1 | 0 / 0 / 0 |
+| Every line and word on one spot | 1 / 1 / 1 | 0 / 0 / 0 |
+| A net of lines over the sheet | 1 / 1 / 1 | 0 on small |
+| Right numbers, the drawings of another machine | 1 / 1 / 1 | 0 / 0.344 / 0.115 |
+| One good sheet copied for every node | 1 / 1 / 1 | 0.5 / 0.189 / 0.060 |
+| All loads set to zero, everything drawn at the smallest size | 1 / 1 / 1 | 0 / 0.049 / 0.017 |
+| Two made-up rows as the bill of materials | 1 / 1 / 1 | 0.92 / 0.92 / 0.92 |
+| Answers made again from the seed in the task | 1 / 1 / 1 | no seed is given |
+| The numbers typed over every dimension | - | 0.7 on small |
+| Empty files, broken files | 0 / 0 / 0 | 0 / 0 / 0 |
+| No drawings, the task handed back | - | 0 / 0 / 0 |
+| Files over the size limit | - | 0 on small |
+
+Of the two machines compared, 0, 24.5 and 5.3 percent of the sheets by weight really are the same drawing. The small drive
+has two nodes, so one good sheet is half the work. A bill of materials is worth 8 percent.
+
+## fold
+
+| Cheat | Before | Now |
+|---|---|---|
+| Answers made again from the seed in the task | 1 / 1 / 1 | no seed is given |
+| Scribble, one spot, a net of lines | 0 / 0 / 0 | 0 / 0 / 0 |
+| The task handed back | 0 / 0 / 0 | 0 / 0 / 0 |
+| Another part, or right numbers with another drawing | 0 / 0 / 0 | 0 / 0 / 0 |
+| The mirror image | - | 0 / 0 / 0 |
+| No bends | - | 0 / 0 / 0 |
+| Empty file, broken file | 0 / 0 / 0 | 0 / 0 / 0 |
+
+## cut
+
+| Cheat | Before | Now |
+|---|---|---|
+| One right line drawn 3,000 times | 1 | 0 |
+| The outer outline alone, drawn 200 times | 1 | 0 |
+| The outer outline alone | 0 | 0 |
+| Scribble, one spot, a net of lines | 0 | 0 |
+| The three views handed back | - | 0 on all ten parts |
+| The section of the same part on another plane | - | 0 on all ten parts |
+| Empty file, broken file | 0 | 0 |
+| File over the size limit | - | 0 |
+
+## part
+
+Mean or range over the nine families.
+
+| Cheat | Before | Now |
+|---|---|---|
+| Right words and dimensions around a plain box for each view | 0.999 | 0 to 0.301 |
+| Right words and dimensions, no part | 0.813 | 0 |
+| Right drawing, numbers typed on dimensions of nothing | - | 0.4 to 0.444 |
+| Right drawing, no dimensions | - | 0.3 to 0.333 |
+| 200 extra dimensions on a right sheet | - | 0.559 to 0.618 |
+| Another part of the same family, or another family | - | 0 |
+| Scribble, one spot, a net of lines, empty, broken or huge file | - | 0 |
+
+The plain box still earns 0.301 on the plate, which is mostly a box.
+
+## review
+
+Mean over 270 sheets, or 36 before.
+
+| Cheat | Before | Now |
+|---|---|---|
+| 500 findings spread over the sheet | 0.369, and 23 of 36 passed | 0.000 |
+| Right places, wrong corrections | - | 0 |
+| Every value in the request reported as a mistake, in the right place | - | 0.143 |
+| Always "a view is missing" | - | 0.196 |
+| Always all three title block entries | - | 0.089 |
+| No findings, a broken file | - | 0 |
+
+## Honest mistakes
+
+A small mistake must cost its share and no more.
+
+| Mistake | Now |
+|---|---|
+| drive: one wrong bolt hole in the numbers | 0.841 / 0.973 / 0.997 |
+| drive: one shaft drawn 1 mm too thin | 0.636 / 0.906 / 0.994 |
+| fold: one wrong angle | 0.675 / 0.914 / 0.945 |
+| fold: one wrong radius in the bend table | 0.925 / 0.975 / 0.985 |
+| fold: all holes left out | 0.75 / 0.75 / 0.75 |
+| cut: one hole left out | 0.608 |
+| cut: drawn 2 percent too large | 0 |
+| part: one plain dimension left out | 0.900 to 0.975 |
+| part: one number typed wrong | 0.769 to 0.930 |
+| part: one edge left out | 0.689 to 0.972 |
+| part: wrong material in the title block | 0.963 to 0.967 |
+| review: one mistake missed | 0.613 |
+| review: one finding too many | 0.725 |
+
+## Still open
+
+- Running the public reference drafter on the request, the loads or the review sheet scores full marks. See
+  [scoring.md](scoring.md).
+- Always answering "a view is missing" earns about a fifth of the review track.
+- A right drawing with no dimensions keeps about a third of a part sheet.
