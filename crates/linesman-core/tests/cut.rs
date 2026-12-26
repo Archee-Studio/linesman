@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{Folder, HIDDEN_WAYS, SEEN_WAYS, broken, grid, huge, look, one_spot, scribble};
+use common::{
+    COVERED_WAYS, Folder, HIDDEN_WAYS, OPEN_WAYS, SEEN_WAYS, broken, cover, grid, huge, look, one_spot, scribble,
+};
 use linesman_core::cut::{Cut, cut_model, gen_cut, grade_cut, section_dxf, sources};
 use linesman_core::envelope::emit_envelope_step;
 use linesman_core::limits::Limits;
@@ -129,5 +131,11 @@ fn lines_that_do_not_print_score_zero() {
     }
     for way in SEEN_WAYS {
         assert_eq!(score(way, &look(&good, &["SECTION"], way)), 1.0, "{way}");
+    }
+    for way in COVERED_WAYS {
+        assert_eq!(score(way, &cover(&good, &["SECTION"], way)), 0.0, "{way}");
+    }
+    for way in OPEN_WAYS {
+        assert_eq!(score(way, &cover(&good, &["SECTION"], way)), 1.0, "{way}");
     }
 }

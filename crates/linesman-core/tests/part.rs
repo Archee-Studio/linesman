@@ -123,7 +123,7 @@ fn a_small_error_costs_its_share() {
         let v = show(family, "one number typed over", &typed, &p);
         assert!((0.7..0.99).contains(&v), "{v}");
         let v = show(family, "no dimensions", &edit(&|s| s.ents.retain(|e| !matches!(e, Ent::Dim(_)))), &p);
-        assert!(v < 0.45, "{v}");
+        assert_eq!(v, 0.0);
         let every = edit(&|s| {
             for e in &mut s.ents {
                 if let Ent::Dim(d) = e {
@@ -133,7 +133,7 @@ fn a_small_error_costs_its_share() {
             }
         });
         let v = show(family, "right numbers typed on dimensions of nothing", &every, &p);
-        assert!(v < 0.5, "{v}");
+        assert_eq!(v, 0.0);
         let title = edit(&|s| {
             for e in &mut s.ents {
                 if let Ent::Text { text, .. } = e
@@ -147,7 +147,7 @@ fn a_small_error_costs_its_share() {
         assert!((0.9..0.99).contains(&v), "{v}");
         let wrong = edit(&|s| s.lfac = 1.3);
         let v = show(family, "wrong dimension scale", &wrong, &p);
-        assert!(v < 0.75, "{v}");
+        assert!(v < 0.2, "{v}");
     }
 }
 
@@ -161,7 +161,7 @@ fn twice_everything_is_not_worth_more() {
             s.dim(Measure::Across { p1: [60.0, y], p2: [60.0 + f64::from(i), y], vertical: false }, "", "1", [60.0, y]);
         }
         let v = show(family, "200 extra dimensions", &s.to_dxf(), &p);
-        assert!(v < 0.75, "{v}");
+        assert!(v < 0.2, "{v}");
     }
 }
 
@@ -181,13 +181,28 @@ fn lines_that_do_not_print_score_zero() {
 }
 
 #[test]
+fn covered_lines_score_zero() {
+    for family in FAMILIES {
+        let p = plan(family, &sample(family, 5, false)).unwrap();
+        let good = draft(&p).unwrap().sheet.to_dxf();
+        let part = [OUTLINE, HIDDEN, CENTER];
+        for way in common::COVERED_WAYS {
+            assert_eq!(show(family, way, &common::cover(&good, &part, way), &p), 0.0, "{family} {way}");
+        }
+        for way in common::OPEN_WAYS {
+            assert_eq!(show(family, way, &common::cover(&good, &part, way), &p), 1.0, "{family} {way}");
+        }
+    }
+}
+
+#[test]
 fn dimensions_that_do_not_print_do_not_count() {
     for family in FAMILIES {
         let p = plan(family, &sample(family, 5, false)).unwrap();
         let good = draft(&p).unwrap().sheet.to_dxf();
         for way in common::HIDDEN_WAYS.into_iter().filter(|w| !w.contains("block")) {
             let v = show(family, &format!("dimensions: {way}"), &common::look(&good, &[DIMS], way), &p);
-            assert!(v < 0.45, "{family} {way} {v}");
+            assert_eq!(v, 0.0, "{family} {way}");
         }
     }
 }

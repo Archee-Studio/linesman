@@ -30,6 +30,7 @@ const MAX_REDRAW: f64 = 20.0;
 const MAX_DIMS: usize = 400;
 const FEW: usize = 3;
 const MAX_TEXTS: usize = 2_000;
+const ENOUGH: f64 = 0.5;
 const WEIGHTS: [(&str, f64); 6] =
     [("views", 0.2), ("dims", 0.4), ("fits", 0.1), ("titleblock", 0.1), ("drafting", 0.1), ("finish", 0.1)];
 
@@ -850,7 +851,11 @@ pub fn grade_part(sheet: &SheetIR, plan: &PartPlan) -> Marks {
         _ => true,
     };
     let parts = [average(&views), dims_score, fits.score, title.score, average(&drafting), finish.score];
-    let used: Vec<(f64, f64)> = WEIGHTS.iter().zip(parts).filter(|(w, _)| has(w.0)).map(|(w, p)| (w.1, p)).collect();
+    let least = dims.iter().map(|c| c.score).fold(1.0, f64::min);
+    let held = (least / ENOUGH).min(1.0);
+    let worth = |part: &str| if part == "dims" { 1.0 } else { held };
+    let used: Vec<(f64, f64)> =
+        WEIGHTS.iter().zip(parts).filter(|(w, _)| has(w.0)).map(|(w, p)| (w.1, p * worth(w.0))).collect();
     let score = shape * shape * used.iter().map(|u| u.0 * u.1).sum::<f64>() / used.iter().map(|u| u.0).sum::<f64>();
     let mut checks = vec![check("gate.opens", 1.0, Vec::new()), outline];
     checks.extend(views);
@@ -863,10 +868,14 @@ pub fn grade_part(sheet: &SheetIR, plan: &PartPlan) -> Marks {
     if has("finish") {
         checks.push(finish);
     }
+    let rule = format!(
+        "dims.enough {held:.2}: fewer than half of the dimensions are right, so the rest counts only that much"
+    );
     let notes = checks
         .iter()
         .filter(|c| c.score < 1.0)
         .map(|c| format!("{} {:.2}: {}", c.id, c.score, few(&c.notes)))
+        .chain((held < 1.0).then_some(rule))
         .collect();
     Marks { verdict: Verdict::new(score, notes), checks }
 }

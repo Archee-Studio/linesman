@@ -55,14 +55,14 @@ fn guesses_score_next_to_nothing() {
     };
     let kinds = [Fault::WrongValue, Fault::MissingDim, Fault::WrongFit, Fault::WrongTitleField, Fault::MissingView];
     assert_eq!(mean("no findings", |_, _| Vec::new()), 0.0);
-    assert!(mean("always the material", |p, _| vec![title(p, 1)]) < 0.1);
-    assert!(mean("always all three title fields", |p, _| (0..3).map(|k| title(p, k)).collect()) < 0.1);
+    assert!(mean("always the material", |p, _| vec![title(p, 1)]) < 0.05);
+    assert!(mean("always all three title fields", |p, _| (0..3).map(|k| title(p, k)).collect()) < 0.05);
     let view = |p: &PartPlan| {
         let d = draft(p).unwrap();
         let (side, at) = d.views[1];
         finding(Fault::MissingView, at[0] + 5.0, at[1] + 5.0, if side == Side::Top { "top" } else { "left" })
     };
-    assert!(mean("always a missing view", |p, _| vec![view(p)]) < 0.2);
+    assert!(mean("always a missing view", |p, _| vec![view(p)]) < 0.05);
     assert!(
         mean("500 points, every kind", |p, _| {
             (0..500)

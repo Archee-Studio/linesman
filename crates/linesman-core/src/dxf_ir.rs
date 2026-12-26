@@ -2,16 +2,21 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::Path;
+use std::rc::Rc;
 
 use acadrust::entities::attribute_definition::{HorizontalAlignment, VerticalAlignment};
+use acadrust::entities::raster_image::ClipMode;
+use acadrust::entities::wipeout::WipeoutClipMode;
 use acadrust::entities::{
-    BoundaryEdge, Dimension, EntityCommon, EntityType, TextHorizontalAlignment, TextVerticalAlignment,
+    BoundaryEdge, Dimension, EntityCommon, EntityType, HatchStyleType, TextHorizontalAlignment, TextVerticalAlignment,
 };
-use acadrust::types::{Color, Transparency};
+use acadrust::objects::{ObjectType, SortEntitiesTable};
+use acadrust::types::{Color, Handle, Transparency};
 use acadrust::{CadDocument, DwgReader, DxfReader};
 use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};
 
+use crate::cover::{Cover, Covers, Drawn, Loop, clip, strip};
 use crate::error::{Error, Result};
 use crate::limits::Limits;
 
@@ -220,10 +225,17 @@ impl Affine2D {
 }
 
 const LEAST_INK: f64 = 0.15;
+const OPAQUE: f64 = 0.5;
+const THIN: f64 = 0.25;
+const DENSE: f64 = 0.3;
+const FAR: f64 = 1.0e5;
+const NO_WIDTH: f64 = 10.0;
+const FAINT: [&[u8]; 3] = [b"255", b"16777215", b"33554432"];
 
 pub const AS_PRINTED: &str = "\
 Drawings are read as they print on white paper. Whatever is on a layer that is off, frozen or set not to print, is \
-white or nearly white, or is almost fully transparent does not count. Colour 7 prints black.
+white or nearly white, or is almost fully transparent does not count. Neither does what lies under a fill, a wipeout, \
+a picture or a text mask drawn later, or what a clipped block cuts off. Colour 7 prints black.
 ";
 
 #[derive(Clone, Copy)]
@@ -233,11 +245,12 @@ struct LayerLook {
     shown: bool,
     ink: f64,
     solid: f64,
+    weight: f64,
 }
 
 impl Default for LayerLook {
     fn default() -> Self {
-        Self { linetype: LinetypeClass::Solid, frozen: false, shown: true, ink: 1.0, solid: 1.0 }
+        Self { linetype: LinetypeClass::Solid, frozen: false, shown: true, ink: 1.0, solid: 1.0, weight: THIN }
     }
 }
 
@@ -249,11 +262,24 @@ struct Look {
     shown: bool,
     ink: f64,
     solid: f64,
+    weight: f64,
 }
 
 impl Look {
     fn paper() -> Self {
-        Self { layer: String::new(), linetype: LinetypeClass::Solid, frozen: false, shown: true, ink: 1.0, solid: 1.0 }
+        Self {
+            layer: String::new(),
+            linetype: LinetypeClass::Solid,
+            frozen: false,
+            shown: true,
+            ink: 1.0,
+            solid: 1.0,
+            weight: THIN,
+        }
+    }
+
+    fn opaque(&self) -> bool {
+        self.shown && !self.frozen && self.solid >= OPAQUE
     }
 
     fn visible(&self) -> bool {
@@ -297,6 +323,10 @@ struct LiftCtx<'a> {
     rounds: Vec<Round>,
     hatch_seg_count: usize,
     visiting_blocks: Vec<String>,
+    covers: Vec<Cover>,
+    clips: Vec<Rc<Loop>>,
+    order: HashMap<Handle, &'a SortEntitiesTable>,
+    erase: Option<f64>,
 }
 
 impl<'a> LiftCtx<'a> {
@@ -347,13 +377,250 @@ impl<'a> LiftCtx<'a> {
         } else {
             solid(common.transparency).unwrap_or(own.solid)
         };
-        Look { layer, linetype, frozen: own.frozen || parent.frozen || common.invisible, shown: own.shown, ink, solid }
+        Look {
+            layer,
+            linetype,
+            frozen: own.frozen || parent.frozen || common.invisible,
+            shown: own.shown,
+            ink,
+            solid,
+            weight: common.line_weight.millimeters().unwrap_or(own.weight),
+        }
     }
 
     fn push_seg(&mut self, a: [f64; 2], b: [f64; 2], layer: &str, lt: LinetypeClass) {
-        if self.check_pt(a) && self.check_pt(b) {
+        if !self.check_pt(a) || !self.check_pt(b) {
+            return;
+        }
+        if let Some(half) = self.erase {
+            let over = self.drawn();
+            self.cover(vec![strip(a, b, half)], false, false, over);
+            return;
+        }
+        let parts = if self.clips.is_empty() { vec![(a, b)] } else { clip(a, b, &self.clips) };
+        for (a, b) in parts {
             self.segs.push(Seg2D { a, b, layer: layer.to_string(), linetype: lt, visible: true });
         }
+    }
+
+    fn drawn(&self) -> Drawn {
+        Drawn {
+            segs: self.segs.len(),
+            texts: self.texts.len(),
+            attributes: self.attributes.len(),
+            dims: self.dims.len(),
+            hatches: self.hatches.len(),
+        }
+    }
+
+    fn cover(&mut self, loops: Vec<Loop>, nested: bool, inked: bool, over: Drawn) {
+        if over.segs > 0 {
+            self.covers.push(Cover { loops, nested, inked, clips: self.clips.clone(), over });
+        }
+    }
+
+    fn unclipped(&self, p: [f64; 2]) -> bool {
+        self.clips.iter().all(|c| point_in_polygon(p, c))
+    }
+
+    fn stroke(&mut self, points: &[[f64; 3]], widths: &[[f64; 2]], closed: bool, xf: &Affine2D, look: &Look) {
+        let n = points.len();
+        if n < 2 {
+            return;
+        }
+        let (over, scale) = (self.drawn(), xf.linear_scale());
+        for i in 0..if closed { n } else { n - 1 } {
+            let (p, q) = (points[i], points[(i + 1) % n]);
+            if !p.iter().chain(&q).all(|v| v.is_finite()) {
+                continue;
+            }
+            let mut parts = Vec::new();
+            if p[2].abs() < 1e-6 {
+                parts.push(([p[0], p[1]], [q[0], q[1]]));
+            } else {
+                let mut tmp = Vec::new();
+                flatten_bulge([p[0], p[1]], [q[0], q[1]], p[2], &look.layer, look.linetype, &mut tmp);
+                parts.extend(tmp.into_iter().map(|s| (s.a, s.b)));
+            }
+            let half = widths[i][0].max(widths[i][1]) * scale / 2.0;
+            for (a, b) in parts {
+                let (a, b) = (xf.apply(a), xf.apply(b));
+                self.push_seg(a, b, &look.layer, look.linetype);
+                if half > 1e-6 && half.is_finite() && self.check_pt(a) && self.check_pt(b) {
+                    self.cover(vec![strip(a, b, half)], false, self.erase.is_none(), over);
+                }
+            }
+        }
+    }
+
+    fn sorted(&self, block: Handle, handles: Vec<Handle>) -> Vec<Handle> {
+        let mut out = handles;
+        if let Some(table) = self.order.get(&block).filter(|t| !t.is_empty()) {
+            out.sort_by_key(|h| table.effective_sort_handle(*h).value());
+        }
+        out
+    }
+
+    fn filter(&self, common: &EntityCommon, xf: &Affine2D) -> Option<Loop> {
+        let inside = |h: Handle, key: &str| match self.doc.objects.get(&h)? {
+            ObjectType::Dictionary(d) => d.entries.iter().find(|e| e.0.eq_ignore_ascii_case(key)).map(|e| e.1),
+            _ => None,
+        };
+        let h = inside(inside(common.xdictionary_handle?, "ACAD_FILTER")?, "SPATIAL")?;
+        let ObjectType::SpatialFilter(f) = self.doc.objects.get(&h)? else { return None };
+        let m = f.inverse_block_transform.m;
+        let back = |p: [f64; 2]| [m[0][0] * p[0] + m[0][1] * p[1] + m[0][3], m[1][0] * p[0] + m[1][1] * p[1] + m[1][3]];
+        let mut path: Loop = f.boundary_points.iter().map(|p| [p.x, p.y]).collect();
+        if let [a, b] = path[..] {
+            path = vec![a, [b[0], a[1]], b, [a[0], b[1]]];
+        }
+        let path: Loop = path.into_iter().map(|p| xf.apply(back(p))).collect();
+        (f.display_enabled && !path.is_empty()).then_some(path)
+    }
+
+    fn under(&mut self, name: &str, xf: &Affine2D, look: &Look, depth: usize) -> Result<()> {
+        let up = name.trim().to_ascii_uppercase();
+        let Some(br) = self.lookup_block(name).filter(|_| !up.is_empty()) else { return Ok(()) };
+        if depth >= self.limits.max_insert_depth || self.visiting_blocks.contains(&up) {
+            return Ok(());
+        }
+        let handles = self.sorted(br.handle, br.entity_handles.clone());
+        let (over, first, rounds) = (self.drawn(), self.covers.len(), self.rounds.len());
+        self.visiting_blocks.push(up);
+        let result = handles
+            .iter()
+            .filter_map(|h| self.doc.get_entity(*h))
+            .try_for_each(|e| self.lift_entity(e, xf, look, depth + 1, false));
+        self.visiting_blocks.pop();
+        for c in &mut self.covers[first..] {
+            c.over = over;
+        }
+        self.segs.truncate(over.segs);
+        self.texts.truncate(over.texts);
+        self.attributes.truncate(over.attributes);
+        self.dims.truncate(over.dims);
+        self.hatches.truncate(over.hatches);
+        self.rounds.truncate(rounds);
+        result
+    }
+
+    fn picture(&mut self, frame: [[f64; 2]; 3], size: [f64; 2], path: &[[f64; 2]], inverted: bool, xf: &Affine2D) {
+        let [o, u, v] = frame;
+        let at = |p: [f64; 2]| {
+            let (s, t) = (p[0] + 0.5, size[1] - p[1] - 0.5);
+            xf.apply([o[0] + s * u[0] + t * v[0], o[1] + s * u[1] + t * v[1]])
+        };
+        let square = |a: [f64; 2], b: [f64; 2]| vec![at(a), at([b[0], a[1]]), at(b), at([a[0], b[1]])];
+        let whole = square([-0.5, -0.5], [size[0] - 0.5, size[1] - 0.5]);
+        let shown = match path {
+            [] | [_] => whole.clone(),
+            [a, b] => square(*a, *b),
+            more => more.iter().map(|p| at(*p)).collect(),
+        };
+        let over = self.drawn();
+        self.cover(if inverted { vec![whole, shown] } else { vec![shown] }, true, false, over);
+    }
+
+    fn cover_of(&mut self, entity: &EntityType, xf: &Affine2D, look: &Look) -> Result<()> {
+        let over = self.drawn();
+        let flat = |v: &acadrust::types::Vector3| [v.x, v.y];
+        let inked = look.visible();
+        match entity {
+            EntityType::Solid(q) => {
+                let [a, b, c, d] =
+                    [&q.first_corner, &q.second_corner, &q.fourth_corner, &q.third_corner].map(|p| xf.apply(flat(p)));
+                self.cover(vec![vec![a, b, c, d]], false, inked, over);
+            }
+            EntityType::Hatch(h) => {
+                let gap = |l: &acadrust::entities::HatchPatternLine| {
+                    let (s, c) = l.angle.sin_cos();
+                    (l.offset.y * c - l.offset.x * s).abs() * xf.linear_scale()
+                };
+                let full = h.is_solid || h.gradient_color.enabled || h.pattern.name.eq_ignore_ascii_case("SOLID");
+                if full || h.pattern.lines.iter().any(|l| gap(l) < DENSE) {
+                    let loops = self.hatch_loops(h, xf, &look.layer)?;
+                    self.cover(loops, h.style != HatchStyleType::Ignore, inked, over);
+                }
+            }
+            EntityType::Wipeout(w) => {
+                let path: Vec<[f64; 2]> = w.clip_boundary_vertices.iter().map(|p| [p.x, p.y]).collect();
+                let frame = [flat(&w.insertion_point), flat(&w.u_vector), flat(&w.v_vector)];
+                let path = if w.clipping_enabled { &path[..] } else { &[] };
+                self.picture(frame, [w.size.x, w.size.y], path, w.clip_mode == WipeoutClipMode::Inside, xf);
+            }
+            EntityType::RasterImage(w) => {
+                let path: Vec<[f64; 2]> = w.clip_boundary.vertices.iter().map(|p| [p.x, p.y]).collect();
+                let frame = [flat(&w.insertion_point), flat(&w.u_vector), flat(&w.v_vector)];
+                let path = if w.clipping_enabled { &path[..] } else { &[] };
+                self.picture(frame, [w.size.x, w.size.y], path, w.clip_boundary.clip_mode == ClipMode::Inside, xf);
+            }
+            EntityType::Ole2Frame(o) => {
+                self.boxed([flat(&o.upper_left_corner), flat(&o.lower_right_corner)].into_iter(), xf);
+            }
+            EntityType::Underlay(u) => {
+                let (s, c) = u.rotation.sin_cos();
+                let at = |p: [f64; 2]| {
+                    let (x, y) = (p[0] * u.x_scale, p[1] * u.y_scale);
+                    xf.apply([u.insertion_point.x + c * x - s * y, u.insertion_point.y + s * x + c * y])
+                };
+                let mut path: Loop = u.clip_boundary_vertices.iter().map(|p| [p.x, p.y]).collect();
+                if let [a, b] = path[..] {
+                    path = square([a[0], a[1], b[0], b[1]]);
+                }
+                self.cover(vec![path.into_iter().map(at).collect()], false, false, over);
+            }
+            EntityType::MText(m) if m.background_fill_flags & 3 != 0 => {
+                let at = xf.apply(flat(&m.insertion_point));
+                self.cover(vec![mask(m, at, xf)], false, false, over);
+            }
+            EntityType::MultiLeader(m) if m.context.background_mask_fill_on || m.context.background_fill_enabled => {
+                let c = &m.context;
+                let at = xf.apply(flat(&c.text_location));
+                let (w, h) = (c.text_width.max(c.text_height), c.text_boundary_height.max(c.text_height));
+                let (w, h) = (w * xf.linear_scale(), h * xf.linear_scale());
+                self.cover(vec![square([at[0], at[1] - h, at[0] + w, at[1]])], false, false, over);
+            }
+            _ if inked => {}
+            EntityType::Ellipse(e) => {
+                let (r, c) = (flat(&e.major_axis), flat(&e.center));
+                let r = r[0].hypot(r[1]);
+                self.cover(
+                    vec![square([c[0] - r, c[1] - r, c[0] + r, c[1] + r]).into_iter().map(|p| xf.apply(p)).collect()],
+                    false,
+                    false,
+                    over,
+                );
+            }
+            EntityType::Spline(e) => self.boxed(e.control_points.iter().chain(&e.fit_points).map(flat), xf),
+            EntityType::Leader(e) => self.boxed(e.vertices.iter().map(flat), xf),
+            EntityType::Polyline(e) => self.boxed(e.vertices.iter().map(|v| flat(&v.location)), xf),
+            EntityType::MLine(e) => {
+                if let Some((lo, hi)) = e.bounding_box() {
+                    self.boxed([flat(&lo), flat(&hi)].into_iter(), xf);
+                }
+            }
+            EntityType::Ray(e) => self.beam(flat(&e.base_point), flat(&e.direction), 0.0, xf, look),
+            EntityType::XLine(e) => self.beam(flat(&e.base_point), flat(&e.direction), -FAR, xf, look),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn boxed(&mut self, points: impl Iterator<Item = [f64; 2]>, xf: &Affine2D) {
+        let start = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let b = points
+            .map(|p| xf.apply(p))
+            .fold(start, |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let over = self.drawn();
+        if b.iter().all(|v| v.is_finite()) {
+            self.cover(vec![square([b[0] - THIN, b[1] - THIN, b[2] + THIN, b[3] + THIN])], false, false, over);
+        }
+    }
+
+    fn beam(&mut self, p: [f64; 2], d: [f64; 2], from: f64, xf: &Affine2D, look: &Look) {
+        let k = 1.0 / d[0].hypot(d[1]).max(1e-12);
+        let at = |t: f64| xf.apply([p[0] + t * k * d[0], p[1] + t * k * d[1]]);
+        self.push_seg(at(from), at(FAR), &look.layer, look.linetype);
     }
 
     fn lookup_block<'b>(&'b self, name: &str) -> Option<&'b acadrust::tables::BlockRecord> {
@@ -374,10 +641,55 @@ impl<'a> LiftCtx<'a> {
         self.check_entity_budget()?;
         let common = entity.as_entity().common();
         let look = self.look(common, parent);
-        if look.frozen || !(look.visible() || matches!(entity, EntityType::Insert(_))) {
+        if look.frozen {
             return Ok(());
         }
+        if !matches!(entity, EntityType::Insert(_)) {
+            let pen = (look.weight / 2.0).max(THIN / 2.0);
+            if look.opaque() {
+                self.erase = (!look.visible()).then_some(pen);
+                let result = self.cover_of(entity, xf, &look);
+                self.erase = None;
+                result?;
+            }
+            if !look.visible() {
+                return self.unseen(entity, xf, &look, depth, pen);
+            }
+        }
+        self.draw(entity, xf, &look, depth, allow_viewports)
+    }
+
+    fn unseen(&mut self, entity: &EntityType, xf: &Affine2D, look: &Look, depth: usize, pen: f64) -> Result<()> {
+        match entity {
+            EntityType::Line(_)
+            | EntityType::LwPolyline(_)
+            | EntityType::Polyline2D(_)
+            | EntityType::Circle(_)
+            | EntityType::Arc(_)
+                if look.opaque() =>
+            {
+                self.erase = Some(pen);
+                let result = self.draw(entity, xf, look, depth, false);
+                self.erase = None;
+                result
+            }
+            EntityType::Dimension(d) => self.under(&d.base().block_name, xf, look, depth),
+            EntityType::Table(_) => self.draw(entity, xf, look, depth, false),
+            _ => Ok(()),
+        }
+    }
+
+    fn draw(
+        &mut self,
+        entity: &EntityType,
+        xf: &Affine2D,
+        look: &Look,
+        depth: usize,
+        allow_viewports: bool,
+    ) -> Result<()> {
+        let common = entity.as_entity().common();
         let (layer_up, linetype) = (look.layer.clone(), look.linetype);
+        let rounds = self.rounds.len();
 
         match entity {
             EntityType::Line(l) => {
@@ -386,42 +698,18 @@ impl<'a> LiftCtx<'a> {
                 self.push_seg(a, b, &layer_up, linetype);
             }
             EntityType::LwPolyline(pl) => {
-                let pts = &pl.vertices;
-                let n = pts.len();
-                if n >= 2 {
-                    let count = if pl.is_closed { n } else { n - 1 };
-                    for i in 0..count {
-                        let v0 = &pts[i];
-                        let v1 = &pts[(i + 1) % n];
-                        if !v0.location.x.is_finite()
-                            || !v0.location.y.is_finite()
-                            || !v1.location.x.is_finite()
-                            || !v1.location.y.is_finite()
-                        {
-                            continue;
-                        }
-                        if v0.bulge.abs() < 1e-6 {
-                            let a = xf.apply([v0.location.x, v0.location.y]);
-                            let b = xf.apply([v1.location.x, v1.location.y]);
-                            self.push_seg(a, b, &layer_up, linetype);
-                        } else {
-                            let mut tmp = Vec::new();
-                            flatten_bulge(
-                                [v0.location.x, v0.location.y],
-                                [v1.location.x, v1.location.y],
-                                v0.bulge,
-                                &layer_up,
-                                linetype,
-                                &mut tmp,
-                            );
-                            for s in tmp {
-                                let a = xf.apply(s.a);
-                                let b = xf.apply(s.b);
-                                self.push_seg(a, b, &s.layer, s.linetype);
-                            }
-                        }
-                    }
-                }
+                let points: Vec<_> = pl.vertices.iter().map(|v| [v.location.x, v.location.y, v.bulge]).collect();
+                let wide = pl.constant_width;
+                let widths: Vec<_> =
+                    pl.vertices.iter().map(|v| [v.start_width.max(wide), v.end_width.max(wide)]).collect();
+                self.stroke(&points, &widths, pl.is_closed, xf, look);
+            }
+            EntityType::Polyline2D(pl) => {
+                let real = pl.vertices.iter().filter(|v| v.flags.bits() & 16 == 0);
+                let points: Vec<_> = real.clone().map(|v| [v.location.x, v.location.y, v.bulge]).collect();
+                let wide = pl.start_width.max(pl.end_width);
+                let widths: Vec<_> = real.map(|v| [v.start_width.max(wide), v.end_width.max(wide)]).collect();
+                self.stroke(&points, &widths, pl.flags.is_closed(), xf, look);
             }
             EntityType::Circle(c) => {
                 if c.radius.is_finite() && c.radius > 1e-6 {
@@ -484,7 +772,7 @@ impl<'a> LiftCtx<'a> {
                 );
                 let raw_pt = if justified { t.alignment_point.unwrap_or(t.insertion_point) } else { t.insertion_point };
                 let pt = xf.apply([raw_pt.x, raw_pt.y]);
-                if self.check_pt(pt) {
+                if self.check_pt(pt) && self.unclipped(pt) {
                     self.texts.push(TextFact {
                         area: text_area(&t.value, pt, t.height * xf.linear_scale(), t.rotation, !justified),
                         text: t.value.trim().to_string(),
@@ -496,7 +784,7 @@ impl<'a> LiftCtx<'a> {
             }
             EntityType::MText(m) => {
                 let pt = xf.apply([m.insertion_point.x, m.insertion_point.y]);
-                if self.check_pt(pt) && !white_words(&m.value) {
+                if self.check_pt(pt) && self.unclipped(pt) && !white_words(&m.value) {
                     self.texts.push(TextFact {
                         area: mtext_area(m, pt, m.height * xf.linear_scale()),
                         text: m.value.trim().to_string(),
@@ -507,14 +795,18 @@ impl<'a> LiftCtx<'a> {
                 }
             }
             EntityType::AttributeEntity(att) => {
-                self.lift_attrib(att, xf, &look);
+                self.lift_attrib(att, xf, look);
             }
             EntityType::Dimension(d) => {
                 let at = |v: &acadrust::types::Vector3| xf.apply([v.x, v.y]);
                 let gap = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-                let Some((label, reach)) = self.dim_block(&d.base().block_name, &look) else {
+                let Some((label, reach)) = self.dim_block(&d.base().block_name, look) else {
                     return Ok(());
                 };
+                self.under(&d.base().block_name, xf, look, depth)?;
+                if !self.unclipped(at(&d.base().text_middle_point)) {
+                    return Ok(());
+                }
                 let (kind, points, measured) = match &**d {
                     Dimension::Linear(x) => {
                         let (p, q) = (at(&x.first_point), at(&x.second_point));
@@ -615,9 +907,19 @@ impl<'a> LiftCtx<'a> {
                     }
                 }
             }
+            EntityType::Table(t) => {
+                let xf = xf.compose(&Affine2D::from_insert(
+                    [t.insertion_point.x, t.insertion_point.y],
+                    [0.0; 2],
+                    [1.0; 2],
+                    0.0,
+                    [0.0; 2],
+                ));
+                self.under(&t.block_name, &xf, look, depth)?;
+            }
             EntityType::Insert(ins) => {
                 for att in &ins.attributes {
-                    self.lift_attrib(att, xf, &look);
+                    self.lift_attrib(att, xf, look);
                 }
 
                 let blk_up = ins.block_name.trim().to_ascii_uppercase();
@@ -641,7 +943,7 @@ impl<'a> LiftCtx<'a> {
                     return Ok(());
                 };
                 let base_pt = [br.base_point.x, br.base_point.y];
-                let handles: Vec<_> = br.entity_handles.clone();
+                let handles = self.sorted(br.handle, br.entity_handles.clone());
                 if handles.is_empty() {
                     return Ok(());
                 }
@@ -676,11 +978,15 @@ impl<'a> LiftCtx<'a> {
                             if !combined.is_finite() {
                                 continue;
                             }
+                            let path = self.filter(common, &combined);
+                            let clips = self.clips.len();
+                            self.clips.extend(path.map(Rc::new));
                             for h in &handles {
                                 if let Some(child_ent) = self.doc.get_entity(*h) {
-                                    self.lift_entity(child_ent, &combined, &look, depth + 1, false)?;
+                                    self.lift_entity(child_ent, &combined, look, depth + 1, false)?;
                                 }
                             }
+                            self.clips.truncate(clips);
                         }
                     }
                     Ok(())
@@ -690,7 +996,12 @@ impl<'a> LiftCtx<'a> {
             }
             _ => {}
         }
-
+        if self.erase.is_some() {
+            self.rounds.truncate(rounds);
+        }
+        if self.covers.len() > self.limits.max_flat_prims_per_sheet {
+            return Err(Error::LimitExceeded { kind: "covers", detail: "too many fills".into() });
+        }
         self.check_seg_budget()
     }
 
@@ -765,7 +1076,7 @@ impl<'a> LiftCtx<'a> {
             (att.value.trim().to_string(), [p.x, p.y], att.height)
         };
         let anchor = xf.apply(raw_pt);
-        if !self.check_pt(anchor) {
+        if !self.check_pt(anchor) || !self.unclipped(anchor) {
             return;
         }
         let height = raw_height * xf.linear_scale();
@@ -787,7 +1098,7 @@ impl<'a> LiftCtx<'a> {
         }
     }
 
-    fn lift_hatch(&mut self, h: &acadrust::entities::Hatch, xf: &Affine2D, layer_up: &str) -> Result<()> {
+    fn hatch_loops(&mut self, h: &acadrust::entities::Hatch, xf: &Affine2D, layer_up: &str) -> Result<Vec<Loop>> {
         let mut loops: Vec<Vec<[f64; 2]>> = Vec::with_capacity(h.paths.len());
         for path in &h.paths {
             let mut poly: Vec<[f64; 2]> = Vec::new();
@@ -914,8 +1225,13 @@ impl<'a> LiftCtx<'a> {
                 loops.push(poly);
             }
         }
+        Ok(loops)
+    }
 
-        if !loops.is_empty() {
+    fn lift_hatch(&mut self, h: &acadrust::entities::Hatch, xf: &Affine2D, layer_up: &str) -> Result<()> {
+        let loops = self.hatch_loops(h, xf, layer_up)?;
+        let seen = self.clips.is_empty() || loops.iter().flatten().any(|p| self.unclipped(*p));
+        if !loops.is_empty() && seen {
             let (signed_even_odd, abs_area) = even_odd_hatch_area(&loops);
             self.hatches.push(HatchFact {
                 layer: layer_up.to_string(),
@@ -949,6 +1265,55 @@ fn turned(c: [f64; 2], w: f64, h: f64, angle: f64) -> [f64; 4] {
     [c[0] - w / 2.0, c[1] - h / 2.0, c[0] + w / 2.0, c[1] + h / 2.0]
 }
 
+fn square(b: [f64; 4]) -> Loop {
+    vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+}
+
+fn shrunk(b: [f64; 4]) -> [f64; 4] {
+    let (w, h) = (0.2 * (b[2] - b[0]), 0.2 * (b[3] - b[1]));
+    [b[0] + w, b[1] + h, b[2] - w, b[3] - h]
+}
+
+fn spoken(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '{' | '}' => {}
+            '\\' => match rest.next() {
+                Some('P' | 'N' | 'X') => out.push('\n'),
+                Some('~') => out.push(' '),
+                Some('S') => out.extend(rest.by_ref().take_while(|c| *c != ';').filter(|c| *c != '^')),
+                Some('A' | 'C' | 'c' | 'F' | 'f' | 'H' | 'W' | 'Q' | 'T' | 'p') => {
+                    let _ = rest.by_ref().find(|c| *c == ';');
+                }
+                Some(c @ ('\\' | '{' | '}')) => out.push(c),
+                _ => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn mask(m: &acadrust::entities::MText, at: [f64; 2], xf: &Affine2D) -> Loop {
+    let (text, scale) = (spoken(&crate::text::normal(&m.value)), xf.linear_scale());
+    let height = m.height * scale;
+    let given = m.rectangle_width > 0.0 && m.rectangle_width != NO_WIDTH;
+    let w = if given { m.rectangle_width * scale } else { text_width(&text, height) * 0.8 };
+    let h = height * (1.0 + 1.67 * (text.lines().count().max(1) as f64 - 1.0));
+    let place = m.attachment_point as i32;
+    let (col, row) = ((place - 1).rem_euclid(3), (place - 1).div_euclid(3));
+    let shift = [f64::from(1 - col) * w / 2.0, f64::from(row - 1) * h / 2.0];
+    let (s, k) = m.rotation.sin_cos();
+    let edge = (m.background_scale - 1.0).clamp(0.0, 4.0) * height;
+    let (x, y) = (w / 2.0 + edge, h / 2.0 + edge);
+    square([shift[0] - x, shift[1] - y, shift[0] + x, shift[1] + y])
+        .into_iter()
+        .map(|p| [at[0] + k * p[0] - s * p[1], at[1] + s * p[0] + k * p[1]])
+        .collect()
+}
+
 fn text_width(text: &str, height: f64) -> f64 {
     text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * height * 0.75
 }
@@ -962,7 +1327,7 @@ fn text_area(text: &str, at: [f64; 2], height: f64, angle: f64, from_left: bool)
 }
 
 fn mtext_area(m: &acadrust::entities::MText, at: [f64; 2], height: f64) -> [f64; 4] {
-    let text = crate::text::normal(&m.value);
+    let text = spoken(&crate::text::normal(&m.value));
     let rows = text.lines().count().max(1) as f64;
     let (w, h) = (text_width(&text, height), height * (1.0 + 1.5 * (rows - 1.0)));
     let place = m.attachment_point as i32;
@@ -1083,6 +1448,42 @@ pub fn ingest_dxf_path(path: &Path, limits: &Limits) -> Result<SheetIR> {
     ingest_dxf_bytes(&path.display().to_string(), &read_capped(path, limits)?, limits)
 }
 
+fn settled(bytes: &[u8]) -> Vec<u8> {
+    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    let word = |l: &[u8]| std::str::from_utf8(l).map(|t| t.trim().to_string()).unwrap_or_default();
+    let faint = |code: u32, v: i64| match code {
+        62 => v.abs() == 255,
+        420 => ink(Color::from_true_color_value(v as i32)).is_some_and(|i| i < LEAST_INK),
+        _ => solid(Transparency::from_alpha_value(v as u32)).is_some_and(|s| s < LEAST_INK),
+    };
+    let mut given: [Vec<(usize, u32, bool)>; 2] = [Vec::new(), Vec::new()];
+    let mut change: Vec<(usize, &'static [u8])> = Vec::new();
+    for i in (0..=lines.len()).step_by(2) {
+        let code = lines.get(i).filter(|l| l.len() < 12).and_then(|l| word(l).parse::<u32>().ok());
+        if code == Some(0) || i + 1 >= lines.len() {
+            for list in &mut given {
+                if list.len() > 1 && list.iter().any(|g| g.2) {
+                    change.extend(
+                        list.iter().map(|g| (g.0, FAINT[usize::from(g.1 == 420) + 2 * usize::from(g.1 == 440)])),
+                    );
+                }
+                list.clear();
+            }
+        } else if let Some(c @ (62 | 420 | 440)) = code
+            && let Ok(v) = word(lines[i + 1]).parse::<i64>()
+        {
+            given[usize::from(c == 440)].push((i + 1, c, faint(c, v)));
+        }
+    }
+    if change.is_empty() {
+        return bytes.to_vec();
+    }
+    for (i, v) in change {
+        lines[i] = v;
+    }
+    lines.join(&b'\n')
+}
+
 pub fn parse_doc(bytes: &[u8], limits: &Limits) -> Result<CadDocument> {
     if bytes.len() as u64 > limits.max_file_bytes {
         return Err(Error::LimitExceeded {
@@ -1094,7 +1495,7 @@ pub fn parse_doc(bytes: &[u8], limits: &Limits) -> Result<CadDocument> {
         if bytes.starts_with(b"AC10") {
             DwgReader::from_stream(Cursor::new(bytes.to_vec())).read().map_err(|e| Error::CadParse(e.to_string()))
         } else {
-            DxfReader::from_reader(Cursor::new(bytes.to_vec()))
+            DxfReader::from_reader(Cursor::new(settled(bytes)))
                 .map_err(|e| Error::CadParse(e.to_string()))?
                 .read()
                 .map_err(|e| Error::CadParse(e.to_string()))
@@ -1143,6 +1544,7 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
             shown: !layer.flags.off && layer.is_plottable && name != "DEFPOINTS",
             ink: ink(layer.color).unwrap_or(1.0),
             solid: solid(layer.transparency).unwrap_or(1.0),
+            weight: layer.line_weight.millimeters().unwrap_or(THIN),
         };
         layers.insert(name, look);
     }
@@ -1152,6 +1554,15 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
         let lfac = if ds.dimlfac.is_finite() && ds.dimlfac.abs() > 1e-12 { ds.dimlfac } else { 1.0 };
         dim_lfac_map.insert(ds.name.trim().to_ascii_uppercase(), lfac);
     }
+
+    let order = doc
+        .objects
+        .values()
+        .filter_map(|o| match o {
+            ObjectType::SortEntitiesTable(t) => Some((t.block_owner_handle, t)),
+            _ => None,
+        })
+        .collect();
 
     let mut ctx = LiftCtx {
         doc,
@@ -1168,6 +1579,10 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
         rounds: Vec::new(),
         hatch_seg_count: 0,
         visiting_blocks: Vec::new(),
+        covers: Vec::new(),
+        clips: Vec::new(),
+        order,
+        erase: None,
     };
 
     let identity = Affine2D::identity();
@@ -1175,7 +1590,9 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
     let has_model_space = doc.block_records.get("*Model_Space").is_some_and(|br| !br.entity_handles.is_empty());
 
     if has_model_space {
-        for entity in doc.model_space_entities() {
+        let space = doc.block_records.get("*Model_Space").map_or(Handle::NULL, |b| b.handle);
+        let handles = doc.model_space_entities().map(|e| e.as_entity().common().handle).collect();
+        for entity in ctx.sorted(space, handles).into_iter().filter_map(|h| doc.get_entity(h)) {
             ctx.lift_entity(entity, &identity, &paper, 0, true)?;
         }
         for br in doc.block_records.iter() {
@@ -1198,6 +1615,20 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
     let insunits_code = doc.header.insertion_units;
     let insunits_mm = insunits_code == 4;
 
+    let covers = Covers::new(std::mem::take(&mut ctx.covers));
+    let corners = |b: [f64; 4]| square(b);
+    let texts = ctx.texts.into_iter().enumerate();
+    let texts = texts.filter(|(i, t)| !covers.hides(&corners(shrunk(t.area)), |d| *i < d.texts)).map(|t| t.1).collect();
+    let attributes = ctx.attributes.into_iter().enumerate();
+    let attributes =
+        attributes.filter(|(i, t)| !covers.hides(&[t.anchor], |d| *i < d.attributes)).map(|t| t.1).collect();
+    let label = |d: &DimFact| d.label.as_ref().map_or(vec![d.text_at], |l| corners(shrunk(l.area)));
+    let dims = ctx.dims.into_iter().enumerate();
+    let dims = dims.filter(|(i, t)| !covers.hides(&label(t), |d| *i < d.dims)).map(|t| t.1).collect();
+    let hatches = ctx.hatches.into_iter().enumerate();
+    let hatches = hatches.filter(|(i, t)| !covers.hides(&t.loops.concat(), |d| *i < d.hatches)).map(|t| t.1).collect();
+    ctx.segs = covers.segs(ctx.segs)?;
+
     let indexed: Vec<IndexedSeg> =
         ctx.segs.iter().enumerate().map(|(idx, s)| IndexedSeg { idx, a: s.a, b: s.b }).collect();
     let rtree = RTree::bulk_load(indexed);
@@ -1207,10 +1638,10 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
         insunits_mm,
         insunits_code,
         segs: ctx.segs,
-        texts: ctx.texts,
-        attributes: ctx.attributes,
-        dims: ctx.dims,
-        hatches: ctx.hatches,
+        texts,
+        attributes,
+        dims,
+        hatches,
         viewports: ctx.viewports,
         rtree,
         entity_count: ctx.entity_count,

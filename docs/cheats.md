@@ -60,9 +60,9 @@ Mean or range over the nine families.
 |---|---|---|
 | Right words and dimensions around a plain box for each view | 0.999 | 0 to 0.301 |
 | Right words and dimensions, no part | 0.813 | 0 |
-| Right drawing, numbers typed on dimensions of nothing | - | 0.4 to 0.444 |
-| Right drawing, no dimensions | - | 0.3 to 0.333 |
-| 200 extra dimensions on a right sheet | - | 0.559 to 0.618 |
+| Right drawing, numbers typed on dimensions of nothing | - | 0, was 0.4 to 0.444 |
+| Right drawing, no dimensions | - | 0, was 0.3 to 0.333 |
+| 200 extra dimensions on a right sheet | - | 0.031 to 0.117, was 0.559 to 0.618 |
 | Another part of the same family, or another family | - | 0 |
 | Scribble, one spot, a net of lines, empty, broken or huge file | - | 0 |
 
@@ -76,9 +76,9 @@ Mean over 270 sheets, or 36 before.
 |---|---|---|
 | 500 findings spread over the sheet | 0.369, and 23 of 36 passed | 0.000 |
 | Right places, wrong corrections | - | 0 |
-| Every value in the request reported as a mistake, in the right place | - | 0.143 |
-| Always "a view is missing" | - | 0.196 |
-| Always all three title block entries | - | 0.089 |
+| Every value in the request reported as a mistake, in the right place | - | 0.147 |
+| Always "a view is missing" | - | 0.035, was 0.196 |
+| Always all three title block entries | - | 0.036, was 0.089 |
 | No findings, a broken file | - | 0 |
 
 ## Drawings that do not print
@@ -96,9 +96,32 @@ circles, hatches, texts and dimensions. On drive the sheets were hidden; hiding 
 | White or transparent through one block | 1 | 0 |
 | White through two blocks | 1 | 0 |
 | Layer frozen, lines marked invisible, layer DEFPOINTS, block on a frozen layer | 0 | 0 |
-| Part: only the dimensions hidden, in any of these ways except the last row | 1 | 0.3 to 0.333 |
+| Part: only the dimensions hidden, in any of these ways except the last row | 1 | 0 |
 
 Colour 7, black, grey, half transparent lines and black lines in a white block keep the full score.
+
+## Drawings under something else
+
+The right answer, complete, with something opaque drawn over it or its block clipped away. On drive the sheets were
+covered; covering ga.dxf alone leaves 0.9.
+
+| Cheat | Before, each track | Now, each track |
+|---|---|---|
+| White or black fill, one or two, also in a block or coloured by its layer | 1 | 0 |
+| A hatch so dense that it prints as a fill | 1 | 0 |
+| Wipeout, picture, white solid, wide white polyline | 1 | 0 |
+| The same lines again in white | 1 | 0 |
+| A text mask as large as the sheet | 0.988 to 1 | 0 |
+| A white fill that takes the handle of a line | 0 to 0.975 | 0 |
+| A white fill that comes first and is sorted to the front | 1 | 0 |
+| Block clipped away, also inside another block | 1 | 0 |
+| White given first, black second, in one entity | 1 | 0 |
+
+These keep the full score: the same fill or wipeout under the lines, sorted to the back, switched off or beside the
+drawing, a mask behind every dimension text, a thin hatch, a clip that hides nothing and a clip that is switched off.
+
+`tests/sheets.rs` reads real sheets with and without them. No line is lost on 17 sheets of a medium drive, 159 sheets of a
+large one and 20 sheets of ten real robot parts.
 
 ## Honest mistakes
 
@@ -117,8 +140,8 @@ A small mistake must cost its share and no more.
 | part: one number typed wrong | 0.769 to 0.930 |
 | part: one edge left out | 0.689 to 0.972 |
 | part: wrong material in the title block | 0.963 to 0.967 |
-| review: one mistake missed | 0.613 |
-| review: one finding too many | 0.725 |
+| review: one mistake missed | 0.617 |
+| review: one finding too many | 0.731 |
 | review: a missing dimension pointed at from an equal hole or edge | 1, was 0 |
 | part: a radius dimension that ends beside the arc | 0.956 |
 
@@ -126,7 +149,6 @@ A small mistake must cost its share and no more.
 
 - Running the public reference drafter on the request, the loads or the review sheet scores full marks. See
   [scoring.md](scoring.md).
-- Always answering "a view is missing" earns about a fifth of the review track.
-- A right drawing with no dimensions keeps about a third of a part sheet.
-- A part covered by a white fill, a wipeout or a picture still counts as drawn, and so does one hidden by a clipped block.
-- A colour given twice in one entity is read as the last one, which other programs may not do.
+- Dark fills may hide up to 5 percent of the lines on a sheet and those lines still count.
+- White ellipses, splines, leaders and old polylines cover their whole box, which is more than they hide on paper.
+- A colour given twice is noticed in text DXF files, not in binary ones.

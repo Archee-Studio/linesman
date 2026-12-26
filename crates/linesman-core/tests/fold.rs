@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{HIDDEN_WAYS, SEEN_WAYS, broken, grid, huge, look, one_spot, scribble};
+use common::{COVERED_WAYS, HIDDEN_WAYS, OPEN_WAYS, SEEN_WAYS, broken, cover, grid, huge, look, one_spot, scribble};
 use linesman_core::limits::Limits;
 use linesman_core::reverse_fold::{BendSpec, ReverseFoldTask, ReverseFoldWitness, gen_fold, grade_fold};
 
@@ -126,6 +126,13 @@ fn lines_that_do_not_print_score_zero() {
             for layers in [&["CUT_OUTER", "CUT_INNER", "BEND"][..], &["CUT_OUTER"], &["BEND"]] {
                 assert_eq!(score(way, part, &look(&w.flat_dxf, layers, way), &w.bends), 0.0, "{way} {layers:?}");
             }
+        }
+        let layers = ["CUT_OUTER", "CUT_INNER", "BEND"];
+        for way in COVERED_WAYS {
+            assert_eq!(score(way, part, &cover(&w.flat_dxf, &layers, way), &w.bends), 0.0, "{way}");
+        }
+        for way in OPEN_WAYS {
+            assert_eq!(score(way, part, &cover(&w.flat_dxf, &layers, way), &w.bends), 1.0, "{way}");
         }
         for way in SEEN_WAYS {
             let flat = look(&w.flat_dxf, &["CUT_OUTER", "CUT_INNER", "BEND"], way);

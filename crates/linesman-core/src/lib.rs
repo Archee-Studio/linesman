@@ -1,5 +1,6 @@
 pub mod bench;
 pub mod compare;
+pub mod cover;
 pub mod cut;
 pub mod draw;
 pub mod drive;

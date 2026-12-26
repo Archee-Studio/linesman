@@ -15,6 +15,8 @@ use crate::verdict::Verdict;
 pub const REACH: f64 = 15.0;
 const MAX_BYTES: usize = 1_000_000;
 const MAX_FINDINGS: usize = 500;
+const EASY: f64 = 0.25;
+const VIEW_ODDS: f64 = 0.5;
 const FITS: [(&str, &str); 9] = [
     ("H7", "H8"),
     ("H8", "H9"),
@@ -36,6 +38,12 @@ pub enum Fault {
     WrongFit,
     WrongTitleField,
     MissingView,
+}
+
+impl Fault {
+    fn weight(self) -> f64 {
+        if matches!(self, Self::MissingView | Self::WrongTitleField) { EASY } else { 1.0 }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +83,8 @@ view that shows it; where equal holes or edges share the dimension, any of them 
 its name, top or left. The dimensions that go with that view are part of this mistake, not further ones.
 
 A finding counts when its kind and its should are right and its point is within 15 mm. The score is the share of \
-mistakes found times the share of findings that are right, so a guess costs as much as a miss.
+mistakes found times the share of findings that are right, so a guess costs as much as a miss. A missing view and a \
+wrong title field are easy to guess, so each counts a quarter of any other mistake in the first share.
 ";
 
 fn on(at: Pt, s: f64, p: Pt) -> Pt {
@@ -88,16 +97,16 @@ pub fn gen_review(plan: &PartPlan, seed: u64) -> Option<Review> {
     let wanted = rng.gen_range(2..=4);
     let mut kinds = [Fault::WrongValue, Fault::MissingDim, Fault::WrongFit, Fault::WrongTitleField, Fault::MissingView];
     kinds.shuffle(&mut rng);
-    let no_view = kinds[wanted..].contains(&Fault::MissingView);
+    let no_view = kinds[wanted..].contains(&Fault::MissingView) || rng.gen_bool(VIEW_ODDS);
     kinds.sort_by_key(|k| *k != Fault::MissingView);
     let mut used: Vec<String> = Vec::new();
     let mut faults = Vec::new();
     for kind in &kinds[usize::from(no_view)..] {
-        if faults.len() < wanted {
+        if faults.len() < wanted || !faults.iter().any(|f: &Planted| f.kind.weight() > EASY) {
             faults.extend(plant(*kind, plan, &mut d, &mut used, &mut rng));
         }
     }
-    if faults.len() < 2 {
+    if faults.len() < 2 || !faults.iter().any(|f| f.kind.weight() > EASY) {
         return None;
     }
     faults.shuffle(&mut rng);
@@ -282,7 +291,9 @@ pub fn grade_review(findings: &[u8], faults: &[Planted]) -> Verdict {
         faults.iter().map(|p| (0..list.len()).filter(|&i| fits(&list[i], p)).collect()).collect();
     let owner = pair_up(&near);
     let hits = owner.len() as f64;
-    let (recall, precision) = (hits / faults.len() as f64, hits / list.len() as f64);
+    let all: f64 = faults.iter().map(|p| p.kind.weight()).sum();
+    let found: f64 = owner.values().fold(0.0, |sum, &i| sum + faults[i].kind.weight());
+    let (recall, precision) = (found / all, hits / list.len() as f64);
     let notes = if recall < 1.0 || precision < 1.0 {
         let missed = faults.iter().enumerate().filter(|(i, _)| !owner.values().any(|o| o == i)).map(|(_, p)| {
             let at = middle(p);

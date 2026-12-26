@@ -277,3 +277,277 @@ pub fn look(text: &str, layers: &[&str], way: &str) -> String {
     }
     p.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect()
 }
+
+pub const COVERED_WAYS: [&str; 18] = [
+    "white fill over",
+    "black fill over",
+    "white fill over, true colour through a layer",
+    "dense hatch over",
+    "two white fills side by side over",
+    "wipeout over",
+    "picture over",
+    "white solid over",
+    "wide white polyline over",
+    "white lines over",
+    "white wide lines over",
+    "text mask over",
+    "white fill in a block over",
+    "white fill with a used handle over",
+    "white fill first, sorted to the front",
+    "block clipped away",
+    "block clipped away inside a block",
+    "colour given twice",
+];
+
+pub const OPEN_WAYS: [&str; 9] = [
+    "white fill under",
+    "wipeout under",
+    "white fill last, sorted to the back",
+    "white fill switched off over",
+    "white fill beside",
+    "thin hatch over",
+    "text masks",
+    "block clipped where nothing is",
+    "block with its clip switched off",
+];
+
+const WIDE: [f64; 4] = [-50000.0, -50000.0, 50000.0, 50000.0];
+
+fn corners(b: [f64; 4]) -> [[f64; 2]; 4] {
+    [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+}
+
+fn at(codes: [&str; 2], p: [f64; 2]) -> Pairs {
+    list(&[(codes[0], &p[0].to_string()), (codes[1], &p[1].to_string())])
+}
+
+fn fill(b: [f64; 4], look: &[(&str, &str)], pattern: Option<&str>, handle: &str) -> Pairs {
+    let mut r = list(&[("0", "HATCH"), ("5", handle), ("100", "AcDbEntity"), ("8", "0")]);
+    r.extend(list(look));
+    r.extend(list(&[("100", "AcDbHatch"), ("10", "0"), ("20", "0"), ("30", "0"), ("210", "0"), ("220", "0")]));
+    r.extend(list(&[("230", "1"), ("2", if pattern.is_some() { "LINES" } else { "SOLID" })]));
+    r.extend(list(&[("70", if pattern.is_some() { "0" } else { "1" }), ("71", "0"), ("91", "1"), ("92", "3")]));
+    r.extend(list(&[("72", "0"), ("73", "1"), ("93", "4")]));
+    r.extend(corners(b).into_iter().flat_map(|p| at(["10", "20"], p)));
+    r.extend(list(&[("97", "0"), ("75", "0"), ("76", "1")]));
+    if let Some(gap) = pattern {
+        r.extend(list(&[("52", "0"), ("41", "1"), ("77", "0"), ("78", "1"), ("53", "0"), ("43", "0"), ("44", "0")]));
+        r.extend(list(&[("45", "0"), ("46", gap), ("79", "0")]));
+    }
+    r.extend(list(&[("98", "0")]));
+    r
+}
+
+fn picture(kind: &str, b: [f64; 4]) -> Pairs {
+    let name = if kind == "IMAGE" { "AcDbRasterImage" } else { "AcDbWipeout" };
+    let mut r = list(&[("0", kind), ("5", "AAAA1"), ("100", "AcDbEntity"), ("8", "0"), ("100", name), ("90", "0")]);
+    r.extend(at(["10", "20"], [b[0], b[1]]));
+    r.extend(list(&[("30", "0")]));
+    r.extend(at(["11", "21"], [b[2] - b[0], 0.0]));
+    r.extend(list(&[("31", "0")]));
+    r.extend(at(["12", "22"], [0.0, b[3] - b[1]]));
+    r.extend(list(&[("32", "0"), ("13", "1"), ("23", "1"), ("340", "0"), ("70", "7"), ("280", "1"), ("281", "50")]));
+    r.extend(list(&[("282", "50"), ("283", "0"), ("360", "0"), ("71", "2"), ("91", "5")]));
+    for p in [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5], [-0.5, -0.5]] {
+        r.extend(at(["14", "24"], p));
+    }
+    r
+}
+
+fn solid(b: [f64; 4], look: &[(&str, &str)]) -> Pairs {
+    let [p, q, r, s] = corners(b);
+    let mut out = list(&[("0", "SOLID"), ("5", "AAAA2"), ("100", "AcDbEntity"), ("8", "0")]);
+    out.extend(list(look));
+    out.extend(list(&[("100", "AcDbTrace")]));
+    for (codes, p) in [(["10", "20"], p), (["11", "21"], q), (["12", "22"], s), (["13", "23"], r)] {
+        out.extend(at(codes, p));
+    }
+    out
+}
+
+fn put(all: &mut Pairs, first: bool, rows: Pairs) {
+    let (start, end) = section(all, "ENTITIES").unwrap();
+    let i = if first { start } else { end };
+    all.splice(i..i, rows);
+}
+
+fn object(all: &mut Pairs, rows: Pairs) {
+    if section(all, "OBJECTS").is_none() {
+        let end = all.iter().rposition(|p| p.1 == "EOF").unwrap();
+        all.splice(end..end, list(&[("0", "SECTION"), ("2", "OBJECTS"), ("0", "ENDSEC")]));
+    }
+    let (_, end) = section(all, "OBJECTS").unwrap();
+    all.splice(end..end, rows);
+}
+
+fn number(all: &mut Pairs) {
+    let (start, end) = section(all, "ENTITIES").unwrap();
+    let rows = records(&all[start..end]);
+    let mut out = Pairs::new();
+    for (i, mut r) in rows.into_iter().enumerate() {
+        r.retain(|p| p.0 != "5");
+        r.insert(1, ("5".into(), format!("{:X}", 0xB_0000 + i)));
+        out.extend(r);
+    }
+    all.splice(start..end, out);
+}
+
+fn sort(all: &mut Pairs, handle: &str, to: &str) {
+    let (start, end) = section(all, "ENTITIES").unwrap();
+    let own: Vec<String> = all[start..end].iter().filter(|p| p.0 == "5").map(|p| p.1.clone()).collect();
+    let space = space(all);
+    let mut r = list(&[("0", "SORTENTSTABLE"), ("5", "AAAB1"), ("330", "0"), ("100", "AcDbSortentsTable")]);
+    r.extend(list(&[("330", &space)]));
+    for h in own {
+        r.extend(list(&[("331", &h), ("5", if h == handle { to } else { &h })]));
+    }
+    object(all, r);
+}
+
+fn space(all: &mut Pairs) -> String {
+    let (_, end) = section(all, "TABLES").unwrap();
+    let rows = records(all);
+    let named = |r: &&Pairs| {
+        r[0].1 == "BLOCK_RECORD" && r.iter().any(|p| p.0 == "2" && p.1.eq_ignore_ascii_case("*Model_Space"))
+    };
+    if let Some(r) = rows.iter().find(named) {
+        return r.iter().find(|p| p.0 == "5").unwrap().1.clone();
+    }
+    let record = [("0", "BLOCK_RECORD"), ("5", "AAAB2"), ("100", "AcDbSymbolTableRecord")];
+    let mut r = list(&[("0", "TABLE"), ("2", "BLOCK_RECORD"), ("70", "1")]);
+    r.extend(list(&record));
+    r.extend(list(&[("100", "AcDbBlockTableRecord"), ("2", "*Model_Space"), ("0", "ENDTAB")]));
+    all.splice(end..end, r);
+    "AAAB2".into()
+}
+
+fn clipped(all: &mut Pairs, layers: &[&str], b: [f64; 4], on: &str, deep: bool) {
+    let link = [("102", "{ACAD_XDICTIONARY"), ("360", "AAAC1"), ("102", "}")];
+    block(all, layers, &[], &link, deep);
+    let one = list(&[("40", "1"), ("40", "0"), ("40", "0"), ("40", "0"), ("40", "0"), ("40", "1"), ("40", "0")]);
+    let two = list(&[("40", "0"), ("40", "0"), ("40", "0"), ("40", "1"), ("40", "0")]);
+    let dictionary = |own: &str, name: &str, next: &str| {
+        list(&[("0", "DICTIONARY"), ("5", own), ("100", "AcDbDictionary"), ("281", "1"), ("3", name), ("360", next)])
+    };
+    let mut r = dictionary("AAAC1", "ACAD_FILTER", "AAAC2");
+    r.extend(dictionary("AAAC2", "SPATIAL", "AAAC3"));
+    r.extend(list(&[("0", "SPATIAL_FILTER"), ("5", "AAAC3"), ("100", "AcDbFilter"), ("100", "AcDbSpatialFilter")]));
+    r.extend(list(&[("70", "2")]));
+    r.extend(at(["10", "20"], [b[0], b[1]]));
+    r.extend(at(["10", "20"], [b[2], b[3]]));
+    r.extend(list(&[("210", "0"), ("220", "0"), ("230", "1"), ("11", "0"), ("21", "0"), ("31", "0")]));
+    r.extend(list(&[("71", on), ("72", "0"), ("73", "0")]));
+    for part in [&one, &two, &one, &two] {
+        r.extend(part.clone());
+    }
+    object(all, r);
+}
+
+fn retraced(all: &mut Pairs, layers: &[&str], look: &[(&str, &str)]) {
+    let mut copy = all.clone();
+    let mine = drawn(&mut copy, layers, |r| {
+        r.retain(|p| p.0 != "5");
+        let at = r.iter().position(|p| p.0 == "8").unwrap() + 1;
+        r.splice(at..at, list(look));
+    });
+    put(all, false, mine);
+}
+
+fn masked(all: &mut Pairs) {
+    let (start, end) = section(all, "ENTITIES").unwrap();
+    let mut out = Pairs::new();
+    for r in records(&all[start..end]) {
+        let get = |c: &str| r.iter().find(|p| p.0 == c).map(|p| p.1.trim().parse::<f64>().unwrap());
+        if r[0].1 == "DIMENSION"
+            && let Some((x, y)) = get("11").zip(get("21"))
+        {
+            out.extend(solid([x - 4.0, y - 1.5, x + 4.0, y + 1.5], &[("420", WHITE)]));
+        }
+        out.extend(r);
+    }
+    all.splice(start..end, out);
+}
+
+pub fn cover(text: &str, layers: &[&str], way: &str) -> String {
+    let mut p = pairs(text);
+    let all = &mut p;
+    let white = [("420", WHITE)];
+    match way {
+        "white fill over" => put(all, false, fill(WIDE, &white, None, "AAAA3")),
+        "black fill over" => put(all, false, fill(WIDE, &[("420", "0")], None, "AAAA3")),
+        "white fill over, true colour through a layer" => {
+            layer_rows(all, layers, &[], &[]);
+            let (_, end) = section(all, "TABLES").unwrap();
+            let row = [("0", "TABLE"), ("2", "LAYER"), ("70", "1"), ("0", "LAYER"), ("2", "PAPER"), ("70", "0")];
+            all.splice(end..end, [list(&row), list(&[("62", "7"), ("420", WHITE), ("0", "ENDTAB")])].concat());
+            let mut r = fill(WIDE, &[], None, "AAAA3");
+            r.iter_mut().find(|p| p.0 == "8").unwrap().1 = "PAPER".into();
+            put(all, false, r);
+        }
+        "dense hatch over" => put(all, false, fill(WIDE, &[], Some("0.1"), "AAAA3")),
+        "two white fills side by side over" => {
+            put(all, false, fill([WIDE[0], WIDE[1], 150.0, WIDE[3]], &white, None, "AAAA3"));
+            put(all, false, fill([150.0, WIDE[1], WIDE[2], WIDE[3]], &white, None, "AAAA4"));
+        }
+        "wipeout over" => put(all, false, picture("WIPEOUT", WIDE)),
+        "picture over" => put(all, false, picture("IMAGE", WIDE)),
+        "white solid over" => put(all, false, solid(WIDE, &white)),
+        "wide white polyline over" => {
+            let mut r = list(&[("0", "LWPOLYLINE"), ("5", "AAAA5"), ("100", "AcDbEntity"), ("8", "0"), white[0]]);
+            r.extend(list(&[("100", "AcDbPolyline"), ("90", "2"), ("70", "0"), ("43", "100000")]));
+            r.extend(at(["10", "20"], [WIDE[0], 0.0]));
+            r.extend(at(["10", "20"], [WIDE[2], 0.0]));
+            put(all, false, r);
+        }
+        "white lines over" => retraced(all, layers, &white),
+        "white wide lines over" => retraced(all, layers, &[("420", WHITE), ("370", "100")]),
+        "text mask over" => {
+            let mut r =
+                list(&[("0", "MTEXT"), ("5", "AAAA6"), ("100", "AcDbEntity"), ("8", "0"), ("100", "AcDbMText")]);
+            r.extend(at(["10", "20"], [WIDE[0], WIDE[3]]));
+            r.extend(list(&[("40", "100000"), ("41", "100000"), ("71", "1"), ("72", "1"), ("1", "x"), ("90", "3")]));
+            r.extend(list(&[("63", "256"), ("45", "1.5"), ("441", "0")]));
+            put(all, false, r);
+        }
+        "white fill in a block over" => {
+            put(all, false, fill(WIDE, &white, None, "AAAA3"));
+            let (_, end) = section(all, "ENTITIES").unwrap();
+            let start = all[..end].iter().rposition(|p| p.1 == "HATCH").unwrap();
+            all[start..end].iter_mut().find(|p| p.0 == "8").unwrap().1 = "ONLY".into();
+            block(all, &["ONLY"], &[], &[], false);
+        }
+        "white fill with a used handle over" => {
+            number(all);
+            put(all, false, fill(WIDE, &white, None, "B0000"));
+        }
+        "white fill first, sorted to the front" => {
+            number(all);
+            put(all, true, fill(WIDE, &white, None, "AAAA3"));
+            sort(all, "AAAA3", "FFFFFF");
+        }
+        "block clipped away" => clipped(all, layers, [-45000.0, -45000.0, -44000.0, -44000.0], "1", false),
+        "block clipped away inside a block" => {
+            clipped(all, layers, [-45000.0, -45000.0, -44000.0, -44000.0], "1", true)
+        }
+        "colour given twice" => paint(all, layers, &[("420", WHITE), ("420", "0")]),
+        "white fill under" => put(all, true, fill(WIDE, &white, None, "AAAA3")),
+        "wipeout under" => put(all, true, picture("WIPEOUT", WIDE)),
+        "white fill last, sorted to the back" => {
+            number(all);
+            put(all, false, fill(WIDE, &white, None, "AAAA3"));
+            sort(all, "AAAA3", "1");
+        }
+        "white fill switched off over" => put(all, false, fill(WIDE, &[("420", WHITE), ("60", "1")], None, "AAAA3")),
+        "white fill beside" => {
+            put(all, false, fill([WIDE[0], WIDE[1], -40000.0, WIDE[3]], &white, None, "AAAA3"));
+        }
+        "thin hatch over" => put(all, false, fill([-45000.0, -45000.0, -44000.0, -44000.0], &[], Some("3"), "AAAA3")),
+        "text masks" => masked(all),
+        "block clipped where nothing is" => clipped(all, layers, WIDE, "1", false),
+        "block with its clip switched off" => {
+            clipped(all, layers, [-45000.0, -45000.0, -44000.0, -44000.0], "0", false)
+        }
+        other => panic!("{other}"),
+    }
+    p.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect()
+}

@@ -64,7 +64,8 @@ circle that is drawn.
 The drawn lines are compared with the true part: the share that is there times the share that belongs there, squared. \
 Under one half the sheet scores zero. That factor multiplies the rest: dimensions 40 percent, views 20, and fits, title \
 block, drafting and surface marks 10 each. A dimension counts when its number is right, its points lie on the part and \
-the distance between them is that number.
+the distance between them is that number. The rest counts in full once half of the dimensions are right, and falls to \
+zero with them.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

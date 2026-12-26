@@ -21,7 +21,13 @@ Every task scores from 0 to 1. A track scores the mean of its tasks and the set 
 broken or oversized answer scores 0. Notes in the report can give answers away; `--blind` leaves them out.
 
 Drawings are read as they print on white paper. Whatever is on a layer that is off, frozen or set not to print, is white or
-nearly white, or is almost fully transparent does not count, also through blocks. Colour 7 prints black.
+nearly white, or is almost fully transparent does not count, also through blocks. Colour 7 prints black. An entity that
+gives two colours or two transparencies is read as the fainter one if that one would not print.
+
+Whatever is drawn later lies on top. Lines, texts and dimensions under a solid or dense hatch, a wipeout, a picture, a
+solid, a wide polyline, a text mask or white lines do not count, and neither does what a clipped block cuts off. The order
+is the one the file gives, with its sort table. A line at the edge of a fill still counts, and so does a line under small
+dark fills such as arrowheads, as long as they hide less than 5 % of the sheet's lines.
 
 ### part
 
@@ -39,13 +45,15 @@ times the share that belongs there. Under one half the sheet scores 0. The squar
 
 `gate.opens` and `views.outline` stand before all of them. A dimension counts only when its number is right, its points
 lie on the part and the distance between those points is that number. Fits and surface marks count only on such dimensions.
+Everything but the dimensions counts in full once half of them are right, and falls to zero with them.
 Families without fits or surface marks share the weight among the rest.
 
 ### review
 
 A finding counts when its kind and its correction are right and it points within 15 mm of the mistake. For a
 missing dimension any edge or centre it could measure will do, in any view that shows it. The score is `review.recall`
-times `review.precision`.
+times `review.precision`. A missing view and a wrong title field are easy to guess, so each weighs a quarter of any other
+mistake in the recall. Every sheet holds at least one mistake of the other kinds.
 
 ### fold
 

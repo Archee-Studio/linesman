@@ -4,7 +4,9 @@ mod common;
 
 use std::path::Path;
 
-use common::{Folder, HIDDEN_WAYS, SEEN_WAYS, broken, grid, huge, look, one_spot, scribble};
+use common::{
+    COVERED_WAYS, Folder, HIDDEN_WAYS, OPEN_WAYS, SEEN_WAYS, broken, cover, grid, huge, look, one_spot, scribble,
+};
 use linesman_core::drive::{Drive, DriveNode, DriveScale, ModuleKind, gen_drive};
 use linesman_core::drive_grade::{DriveSpec, drive_spec, grade_drive, write_drive_answer};
 use linesman_core::drive_sheet::node_sheet;
@@ -184,23 +186,26 @@ fn a_typed_over_dimension_does_not_count() {
 #[test]
 fn lines_that_do_not_print_score_zero() {
     let part = ["OUTLINE", "HIDDEN", "CENTER"];
-    let change = |way: &'static str, ga: bool| {
+    type Edit = fn(&str, &[&str], &str) -> String;
+    let edit = |hide: Edit, way: &'static str, ga: bool| {
         move |dir: &Path, _: &Drive| {
             let sheets = std::fs::read_dir(dir.join("sheets")).unwrap().map(|e| e.unwrap().path());
             let files: Vec<_> = if ga { vec![dir.join("ga.dxf")] } else { sheets.collect() };
             for f in files {
                 let text = std::fs::read_to_string(&f).unwrap();
-                std::fs::write(&f, look(&text, &part, way)).unwrap();
+                std::fs::write(&f, hide(&text, &part, way)).unwrap();
             }
         }
     };
-    for way in HIDDEN_WAYS {
-        assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, change(way, false)), 0.0, "{way}");
-        let ga = case(&format!("{way}, arrangement"), DriveScale::Small, change(way, true));
+    let hidden = HIDDEN_WAYS.map(|w| (look as Edit, w)).into_iter().chain(COVERED_WAYS.map(|w| (cover as Edit, w)));
+    for (hide, way) in hidden {
+        assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, edit(hide, way, false)), 0.0, "{way}");
+        let ga = case(&format!("{way}, arrangement"), DriveScale::Small, edit(hide, way, true));
         assert!((0.899..0.901).contains(&ga), "{way} {ga}");
     }
-    for way in SEEN_WAYS {
-        assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, change(way, false)), 1.0, "{way}");
-        assert_eq!(case(&format!("{way}, arrangement"), DriveScale::Small, change(way, true)), 1.0, "{way}");
+    let seen = SEEN_WAYS.map(|w| (look as Edit, w)).into_iter().chain(OPEN_WAYS.map(|w| (cover as Edit, w)));
+    for (hide, way) in seen {
+        assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, edit(hide, way, false)), 1.0, "{way}");
+        assert_eq!(case(&format!("{way}, arrangement"), DriveScale::Small, edit(hide, way, true)), 1.0, "{way}");
     }
 }
