@@ -1,0 +1,37 @@
+[
+  {
+    "source": "Open Dynamic Robot Initiative, open_robot_actuator_hardware",
+    "license": "BSD-3-Clause",
+    "path": "odri/foot_structure.STEP",
+    "url": "https://raw.githubusercontent.com/open-dynamic-robot-initiative/open_robot_actuator_hardware/66af1522b4fba0ec4a1d7790e66f5e4652208d30/mechanics/foot_contact_switch_v1/step_files/foot_structure.STEP",
+    "sha256": "0a8abaa627806dccb68e760d76ef90f5469534658a8ad612c6cd83d373e9550c"
+  },
+  {
+    "source": "Open Dynamic Robot Initiative, open_robot_actuator_hardware",
+    "license": "BSD-3-Clause",
+    "path": "odri/lower_leg_structure_base.STEP",
+    "url": "https://raw.githubusercontent.com/open-dynamic-robot-initiative/open_robot_actuator_hardware/66af1522b4fba0ec4a1d7790e66f5e4652208d30/mechanics/foot_contact_switch_v1/step_files/lower_leg_structure_base.STEP",
+    "sha256": "47a20c48fa1434f470af34d0187ee32686e892d595b03198785f6f2a9b14f11c"
+  },
+  {
+    "source": "Open Dynamic Robot Initiative, open_robot_actuator_hardware",
+    "license": "BSD-3-Clause",
+    "path": "odri/lower_leg_structure_fork.STEP",
+    "url": "https://raw.githubusercontent.com/open-dynamic-robot-initiative/open_robot_actuator_hardware/66af1522b4fba0ec4a1d7790e66f5e4652208d30/mechanics/foot_contact_switch_v1/step_files/lower_leg_structure_fork.STEP",
+    "sha256": "8a2c115de859c8407c759848b42bf4e9b4c9e6f5f9d71d48755f544def5add27"
+  },
+  {
+    "source": "Open Dynamic Robot Initiative, open_robot_actuator_hardware",
+    "license": "BSD-3-Clause",
+    "path": "odri/transmission_pulley_at3_t10_center.STEP",
+    "url": "https://raw.githubusercontent.com/open-dynamic-robot-initiative/open_robot_actuator_hardware/66af1522b4fba0ec4a1d7790e66f5e4652208d30/mechanics/actuator_module_v1/step_files/transmission_pulley_at3_t10_center.STEP",
+    "sha256": "2713dd8cc22dd6693395726f29daa66c6f69042d3c7195b2d6e45aac5e258b17"
+  },
+  {
+    "source": "Open Dynamic Robot Initiative, open_robot_actuator_hardware",
+    "license": "BSD-3-Clause",
+    "path": "odri/transmission_pulley_at3_t10_motor.STEP",
+    "url": "https://raw.githubusercontent.com/open-dynamic-robot-initiative/open_robot_actuator_hardware/66af1522b4fba0ec4a1d7790e66f5e4652208d30/mechanics/actuator_module_v1/step_files/transmission_pulley_at3_t10_motor.STEP",
+    "sha256": "da8c5bccfcbc091438b04bd4a652c89f295885178bda264c6984aa338a9b8423"
+  }
+]
