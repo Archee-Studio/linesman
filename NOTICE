@@ -1,0 +1,10 @@
+linesman
+Copyright 2026 Archee Studio
+
+Licensed under the Apache License, Version 2.0.
+
+The cut jobs are made from models by the Open Dynamic Robot Initiative. The models are not in this repository. data/models.json says where each one comes from, and data/BSD-3-Clause.txt holds their licence.
+
+The command contains acadrust, licensed under the Mozilla Public License 2.0. Its source is at https://crates.io/crates/acadrust/0.6.9. THIRD-PARTY.md lists every crate in the command and its licence.
+
+Sizes of fits, keys, ring grooves, screw holes and bearings follow published standards. The names ISO and DIN identify those standards. No standards body or supplier endorses this benchmark.
