@@ -5,7 +5,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::compare::curve_mismatch;
-use crate::dxf_ir::{LinetypeClass, Seg2D, ingest_dxf_bytes, write_dxf_2d};
+use crate::dxf_ir::{AS_PRINTED, LinetypeClass, Seg2D, ingest_dxf_bytes, write_dxf_2d};
 use crate::error::{Error, Result};
 use crate::limits::Limits;
 use crate::step_ir::{Model3D, load_3d, plane_basis, project_edges_2d, slice_oblique_plane, unit3};
@@ -144,7 +144,7 @@ pub fn write_cut_task(cut: &Cut, out: &Path) -> Result<()> {
          (0, 0), U along X and V along Y. Only the outline of the cut belongs in the file.\n\n## Scoring\n\nThe drawn \
          and the true outline are compared both ways at {TOL_MM} mm: the share of the true outline that is missing, and \
          the share of the drawn lines that lie elsewhere. The larger share counts. Up to {FULL_AT} is a full score, \
-         {ZERO_AT} or more is zero, and it falls in a straight line between them. Lines drawn twice count once.\n",
+         {ZERO_AT} or more is zero, and it falls in a straight line between them. Lines drawn twice count once.\n\n{AS_PRINTED}",
         t.task_id,
         v(t.plane_origin),
         v(t.plane_normal),
@@ -163,8 +163,18 @@ pub fn grade_cut(section: &[u8], truth: &[Line], limits: &Limits) -> Result<Verd
         return Ok(Verdict::zero("section.dxf is not in millimetres"));
     }
     let wanted: Vec<Seg2D> = truth.iter().map(|&l| line(l, "SECTION")).collect();
-    let off = curve_mismatch(&sheet.segs, &wanted, TOL_MM);
+    let sides = curve_mismatch(&sheet.segs, &wanted, TOL_MM);
+    let off = sides[0].share.max(sides[1].share);
     let score = if off <= FULL_AT { 1.0 } else { (ZERO_AT - off) / (ZERO_AT - FULL_AT) };
-    let notes = if off > FULL_AT { vec![format!("{:.1}% of the outline is off", 100.0 * off)] } else { Vec::new() };
+    let what = ["of the true outline is not drawn", "of the drawn lines are not on the true outline"];
+    let notes = sides
+        .iter()
+        .zip(what)
+        .filter(|(o, _)| o.share > FULL_AT)
+        .map(|(o, what)| {
+            let place = o.at.map_or(String::new(), |p| format!(", for example near ({:.1}, {:.1})", p[0], p[1]));
+            format!("{:.1}% {what}{place}", 100.0 * o.share)
+        })
+        .collect();
     Ok(Verdict::new(score, notes))
 }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::compare::{Lines, length, samples, share_near};
-use crate::dxf_ir::{DimFact, LinetypeClass, Seg2D, SheetIR, TextFact, point_in_polygon};
+use crate::dxf_ir::{DimFact, LinetypeClass, Seg2D, SheetIR, TextFact, point_in_polygon, pt_to_seg_dist};
 use crate::iso286;
 use crate::part::{Curve, DimPlan, Kind, PartPlan, Side, ViewPlan};
 use crate::part_sheet::{FRAME_BOX, TITLE_BOX, hit, seg_hits, within};
@@ -28,6 +28,7 @@ const ALIGN: f64 = 0.5;
 const LEAST: f64 = 0.4;
 const MAX_REDRAW: f64 = 20.0;
 const MAX_DIMS: usize = 400;
+const FEW: usize = 3;
 const MAX_TEXTS: usize = 2_000;
 const WEIGHTS: [(&str, f64); 6] =
     [("views", 0.2), ("dims", 0.4), ("fits", 0.1), ("titleblock", 0.1), ("drafting", 0.1), ("finish", 0.1)];
@@ -237,7 +238,11 @@ impl<'a> Reader<'a> {
             .flat_map(|v| curves(v).map(|c| length(c.0.segs(self.plan.scale, [0.0; 2], c.1).iter())))
             .sum();
         if drawn > MAX_REDRAW * wanted {
-            return check("views.outline", 0.0, vec!["far more lines than the part has".into()]);
+            return check(
+                "views.outline",
+                0.0,
+                vec![format!("the sheet has {drawn:.0} mm of lines, the part {wanted:.0} mm")],
+            );
         }
         let mut scores = Vec::new();
         for v in &self.plan.views {
@@ -335,13 +340,14 @@ impl<'a> Reader<'a> {
 
     fn dims(&self, spots: &[Spot<'_>]) -> (Vec<Check>, Check, Vec<usize>) {
         let s = self.plan.scale;
-        let homes: Vec<(Area, Lines)> = spots
+        let homes: Vec<(Area, Vec<Seg2D>, Lines)> = spots
             .iter()
             .map(|p| {
                 let v = p.view;
                 let all = v.outline.iter().chain(&v.hidden).chain(&v.extra).chain(&v.center);
                 let segs: Vec<Seg2D> = all.flat_map(|c| c.segs(s, p.at, LinetypeClass::Solid)).collect();
-                (p.area, Lines::new(segs.iter()))
+                let lines = Lines::new(segs.iter());
+                (p.area, segs, lines)
             })
             .collect();
         let centres: Vec<Pt> = spots
@@ -356,13 +362,28 @@ impl<'a> Reader<'a> {
         let shown: Vec<Shown<'_>> = self.sheet.dims.iter().filter_map(Shown::of).take(MAX_DIMS + 1).collect();
         let on_part = |d: &Shown<'_>| {
             !d.fact.points.is_empty()
-                && homes.iter().any(|(area, lines)| {
+                && homes.iter().any(|(area, _, lines)| {
                     d.fact.points.iter().all(|p| {
                         within([p[0], p[1], p[0], p[1]], *area, ALIGN)
                             && (lines.near(*p, ATTACH)
                                 || centres.iter().any(|c| (c[0] - p[0]).hypot(c[1] - p[1]) <= ATTACH))
                     })
                 })
+        };
+        let stray = |d: &Shown<'_>| {
+            let gap = |p: &Pt| {
+                let edges = homes.iter().flat_map(|h| &h.1).map(|s| pt_to_seg_dist(*p, s.a, s.b));
+                edges.chain(centres.iter().map(|c| (c[0] - p[0]).hypot(c[1] - p[1]))).fold(f64::INFINITY, f64::min)
+            };
+            let far = d.fact.points.iter().map(|p| (gap(p), p)).max_by(|a, b| a.0.total_cmp(&b.0));
+            match far {
+                None => "has no points on the part".to_string(),
+                Some((g, _)) if g.is_infinite() => "is on no view of the part".to_string(),
+                Some((g, p)) if g > ATTACH => {
+                    format!("ends at ({:.1}, {:.1}), {g:.1} mm from the nearest edge or centre", p[0], p[1])
+                }
+                Some(_) => "does not have all its points on one view".to_string(),
+            }
         };
         let truthful = |d: &Shown<'_>| match d.kind {
             Kind::Angular => (d.value - d.fact.measured).abs() <= ANGULAR,
@@ -387,8 +408,12 @@ impl<'a> Reader<'a> {
         let hits = matched.iter().flatten().count() as f64;
         let n = wants.len().max(1) as f64;
         let part = |k: usize| matched.iter().flatten().filter(|d| good[**d][k]).count() as f64 / n;
-        let missing =
-            wants.iter().zip(&matched).filter(|m| m.1.is_none()).map(|m| format!("missing {}", m.0.id)).collect();
+        let missing = wants
+            .iter()
+            .zip(&matched)
+            .filter(|m| m.1.is_none())
+            .map(|m| format!("no dimension for {}", m.0.id))
+            .collect();
         let lies: Vec<String> = shown
             .iter()
             .zip(&good)
@@ -396,7 +421,8 @@ impl<'a> Reader<'a> {
             .take(20)
             .map(|g| {
                 format!(
-                    "{} does not match the drawing, which measures {}",
+                    "{} says {}, but the drawing measures {} there",
+                    called(g.0.fact),
                     plain(g.0.value),
                     plain(g.0.fact.measured / s)
                 )
@@ -404,12 +430,32 @@ impl<'a> Reader<'a> {
             .collect();
         let precision = if shown.is_empty() { 0.0 } else { hits / shown.len() as f64 };
         let true_share = good.iter().filter(|g| g[0]).count() as f64 / shown.len().max(1) as f64;
+        let faulty = |k: usize, why: &dyn Fn(usize) -> String| -> Vec<String> {
+            let one = |(w, m): (&DimPlan, &Option<usize>)| match m {
+                Some(d) if good[*d][k] => None,
+                Some(d) => Some(format!("{} for {} {}", called(shown[*d].fact), w.id, why(*d))),
+                None => Some(format!("no dimension for {}", w.id)),
+            };
+            wants.iter().zip(&matched).filter_map(one).collect()
+        };
+        let spare: Vec<String> = if shown.is_empty() {
+            vec!["the sheet has no dimensions".into()]
+        } else {
+            (0..shown.len())
+                .filter(|d| !owner.contains_key(d))
+                .map(|d| format!("{} is not one the request needs", called(shown[d].fact)))
+                .collect()
+        };
+        let lies = if shown.is_empty() { spare.clone() } else { lies };
+        let loose = faulty(1, &|d| stray(&shown[d]));
+        let unscaled =
+            faulty(2, &|d| format!("has DIMLFAC {}, the scale needs {}", plain(shown[d].fact.dimlfac), plain(1.0 / s)));
         let checks = vec![
             check("dims.recall", hits / n, missing),
-            check("dims.precision", precision, Vec::new()),
+            check("dims.precision", precision, spare),
             check("dims.true", true_share, lies),
-            check("dims.attached", part(1), Vec::new()),
-            check("dims.scale", part(2), Vec::new()),
+            check("dims.attached", part(1), loose),
+            check("dims.scale", part(2), unscaled),
         ];
         let fitted: Vec<usize> = (0..wants.len()).filter(|&w| wants[w].fit.is_some()).collect();
         let bad: Vec<String> = fitted
@@ -425,7 +471,11 @@ impl<'a> Reader<'a> {
     fn title(&self) -> Check {
         let all = Lines::new(self.sheet.segs.iter());
         if !box_drawn(&all, TITLE_BOX) {
-            return check("titleblock.fields", 0.0, vec!["no title block".into()]);
+            return check(
+                "titleblock.fields",
+                0.0,
+                vec!["no title block rectangle from (230, 10) to (410, 50)".into()],
+            );
         }
         let words = |t: &str| {
             format!(
@@ -454,7 +504,7 @@ impl<'a> Reader<'a> {
                 texts.iter().any(|t| t.contains(&words(value)))
             };
             if !found {
-                bad.push(format!("missing {name}"));
+                bad.push(format!("the title block does not show the {name} {value}"));
             }
         }
         check("titleblock.fields", 1.0 - bad.len() as f64 / 3.0, bad)
@@ -465,9 +515,13 @@ impl<'a> Reader<'a> {
         let dims = &self.sheet.dims;
         let texts = &self.sheet.texts;
         if dims.len() > MAX_DIMS || texts.len() > MAX_TEXTS || dims.is_empty() {
-            let why = if dims.is_empty() { "no dimensions" } else { "far too many texts or dimensions" };
+            let why = if dims.is_empty() {
+                "the sheet has no dimensions".to_string()
+            } else {
+                format!("the sheet has {} dimensions and {} texts, far too many", dims.len(), texts.len())
+            };
             return ["drafting.on_sheet", "drafting.text", "drafting.clear", "drafting.linetypes"]
-                .map(|id| check(id, 0.0, vec![why.into()]))
+                .map(|id| check(id, 0.0, vec![why.clone()]))
                 .to_vec();
         }
         let share =
@@ -481,27 +535,29 @@ impl<'a> Reader<'a> {
             for d in dims {
                 let area = span(d.reach.iter().chain(&d.points));
                 if area.is_none_or(|a| !within(a, FRAME_BOX, TOL) || hit(a, TITLE_BOX)) {
-                    bad.push(format!("a dimension of {} is off the sheet or on the title block", plain(d.measured)));
+                    bad.push(format!("{} is off the sheet or on the title block", called(d)));
                 }
             }
             out.push(share("drafting.on_sheet", bad, spots.len() + dims.len()));
         } else {
-            out.push(check("drafting.on_sheet", 0.0, vec!["no frame".into()]));
+            out.push(check("drafting.on_sheet", 0.0, vec!["no frame rectangle from (20, 10) to (410, 287)".into()]));
         }
         let small: Vec<String> = texts
             .iter()
-            .map(|t| t.height)
-            .chain(dims.iter().map(|d| d.label.as_ref().map_or(0.0, |l| l.height)))
-            .filter(|h| *h < MIN_TEXT - 1e-6)
-            .map(|h| format!("a text is {} mm tall", plain(h)))
+            .map(|t| (quoted(t), t.height))
+            .chain(dims.iter().map(|d| (called(d), d.label.as_ref().map_or(0.0, |l| l.height))))
+            .filter(|(_, h)| *h < MIN_TEXT - 1e-6)
+            .map(|(name, h)| format!("{name} is {} mm tall", plain(h)))
             .collect();
         out.push(share("drafting.text", small, texts.len() + dims.len()));
         let labels: Vec<Option<Area>> = dims.iter().map(|d| d.label.as_ref().map(|l| shrink(l.area))).collect();
         let areas: Vec<Area> = texts.iter().map(|t| shrink(t.area)).chain(labels.iter().flatten().copied()).collect();
+        let lettered = dims.iter().filter(|d| d.label.is_some()).map(called);
+        let names: Vec<String> = texts.iter().map(quoted).chain(lettered).collect();
         let mut bad = Vec::new();
         for (i, a) in areas.iter().enumerate() {
-            if areas[i + 1..].iter().any(|b| hit(*a, *b)) {
-                bad.push("two texts overlap".to_string());
+            if let Some(k) = areas[i + 1..].iter().position(|b| hit(*a, *b)) {
+                bad.push(format!("{} overlaps {}", names[i], names[i + 1 + k]));
             }
         }
         let body: Vec<&Seg2D> = self
@@ -509,11 +565,11 @@ impl<'a> Reader<'a> {
             .iter()
             .filter(|s| s.linetype != LinetypeClass::DashDot && spots.iter().any(|p| seg_hits(s.a, s.b, grow(p.area))))
             .collect();
-        for a in &labels {
+        for (a, d) in labels.iter().zip(dims) {
             match a {
-                None => bad.push("a dimension has no text".into()),
+                None => bad.push(format!("{} has no text", called(d))),
                 Some(a) if body.iter().any(|s| seg_hits(s.a, s.b, *a)) => {
-                    bad.push("a dimension text crosses the part".into())
+                    bad.push(format!("the text of {} crosses the part", called(d)))
                 }
                 Some(_) => {}
             }
@@ -531,13 +587,20 @@ impl<'a> Reader<'a> {
                     total += 1;
                     let p = [s.at[0] + self.plan.scale * c[0], s.at[1] + self.plan.scale * c[1]];
                     if !center.near(p, CENTRE_GAP) {
-                        bad.push(format!("a circle in the {} view has no centre line", side_name(s.view.side)));
+                        bad.push(format!(
+                            "the {} mm circle at ({:.1}, {:.1}) in the {} view has no centre line",
+                            plain(2.0 * r),
+                            p[0],
+                            p[1],
+                            side_name(s.view.side)
+                        ));
                     }
                 }
             }
         }
         total += self.plan.views.len() - spots.len();
-        bad.extend(vec!["a view is missing".to_string(); self.plan.views.len() - spots.len()]);
+        let absent = self.plan.views.iter().filter(|v| !spots.iter().any(|s| s.view.side == v.side));
+        bad.extend(absent.map(|v| format!("no {} view", side_name(v.side))));
         out.push(share("drafting.linetypes", bad, total));
         out
     }
@@ -572,12 +635,40 @@ impl<'a> Reader<'a> {
                     .collect()
             })
             .collect();
-        let hits = pair_up(&near).len() as f64;
+        let owner = pair_up(&near);
+        let hits = owner.len() as f64;
         let n = self.plan.finish.len().max(marks.len()).max(1) as f64;
-        let notes =
-            if hits < n { vec![format!("{hits} of {n} surface marks sit at the right dimension")] } else { Vec::new() };
+        let wanted = self.plan.finish.iter().enumerate().filter(|(w, _)| !owner.values().any(|o| o == w));
+        let extra = marks.iter().enumerate().filter(|(m, _)| !owner.contains_key(m));
+        let notes = wanted
+            .map(|(_, (id, ra))| format!("no Ra {} beside a right dimension for {id}", plain(*ra)))
+            .chain(extra.map(|(_, (at, ra))| {
+                format!("Ra {} at ({:.1}, {:.1}) belongs to no dimension that asks for it", plain(*ra), at[0], at[1])
+            }))
+            .collect();
         check("finish.roughness", hits / n, notes)
     }
+}
+
+fn called(d: &DimFact) -> String {
+    let mark = match d.kind.as_str() {
+        "diameter" => "\u{2300}",
+        "radius" => "R",
+        _ => "",
+    };
+    let value = format!("{mark}{}", plain(d.measured * d.dimlfac));
+    let text = normal(if d.raw_text.is_empty() { "<>" } else { &d.raw_text }).replace("<>", &value);
+    format!("dimension {} ({})", text.chars().take(24).collect::<String>(), d.handle)
+}
+
+fn quoted(t: &TextFact) -> String {
+    format!("the text \"{}\"", normal(&t.text).chars().take(24).collect::<String>())
+}
+
+fn few(notes: &[String]) -> String {
+    let more = notes.len().saturating_sub(FEW);
+    let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
+    notes.iter().take(FEW).cloned().collect::<Vec<_>>().join("; ") + &tail
 }
 
 fn middle(a: Area) -> Pt {
@@ -775,7 +866,7 @@ pub fn grade_part(sheet: &SheetIR, plan: &PartPlan) -> Marks {
     let notes = checks
         .iter()
         .filter(|c| c.score < 1.0)
-        .map(|c| format!("{} {:.2}: {}", c.id, c.score, c.notes.iter().take(3).cloned().collect::<Vec<_>>().join("; ")))
+        .map(|c| format!("{} {:.2}: {}", c.id, c.score, few(&c.notes)))
         .collect();
     Marks { verdict: Verdict::new(score, notes), checks }
 }

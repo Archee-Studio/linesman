@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::cut::{Cut, gen_cut, grade_cut, section_dxf, sources, write_cut_task};
 use crate::drive::{Drive, DriveScale, gen_drive};
 use crate::drive_grade::{DriveSpec, drive_spec, grade_drive, write_drive_answer, write_drive_task};
-use crate::dxf_ir::{ingest_dxf_bytes, read_capped};
+use crate::dxf_ir::{AS_PRINTED, ingest_dxf_bytes, read_capped};
 use crate::error::{Error, Result};
 use crate::families::{FAMILIES, plan, sample};
 use crate::limits::Limits;
@@ -53,7 +53,8 @@ the material and the scale as text inside it, exactly as given above.
 - Draw each view at the stated scale. Outlines are continuous, hidden edges dashed, centre lines dash-dot. Edges that \
 the request does not ask for may be left out, but a line that the part does not have costs points.
 - Dimensions are DIMENSION entities on the views, with DIMLFAC set for the scale so that they read true sizes. Texts \
-are at least 2.5 mm tall, overlap nothing and stay clear of the part.
+are at least 2.5 mm tall, overlap nothing and stay clear of the part. A radius or diameter dimension ends on the arc or \
+circle that is drawn.
 - Fits stand in the dimension text, as a designation (H7) or as limit deviations (+0.021/0) as asked.
 - A surface mark is a text such as Ra 1.6 within 30 mm of the text of the dimension it belongs to.
 - A section is hatched where material is cut.
@@ -211,7 +212,7 @@ impl Task {
         std::fs::create_dir_all(dir)?;
         let text = |head: &str, body: &str| std::fs::write(dir.join("TASK.md"), format!("# {head}\n\n{body}"));
         match &self.truth {
-            Truth::Part(p) => text(&p.part, &format!("{}\n\n{PART_RULES}", p.request))?,
+            Truth::Part(p) => text(&p.part, &format!("{}\n\n{PART_RULES}\n{AS_PRINTED}", p.request))?,
             Truth::Review(p, r) => {
                 let body = format!("{}\n## Request\n\n{}\n\n{PART_RULES}", review::RULES, p.request);
                 let body = body.split("\n## Scoring").next().unwrap_or("").to_string() + "\n";
@@ -219,7 +220,7 @@ impl Task {
                 std::fs::write(dir.join("sheet.dxf"), &r.sheet)?;
             }
             Truth::Fold(t, _) => {
-                text("Unfold", FOLD_RULES)?;
+                text("Unfold", &format!("{FOLD_RULES}\n{AS_PRINTED}"))?;
                 std::fs::write(dir.join("input.dxf"), &t.input_dxf)?;
                 let mut v = serde_json::to_value(t)?;
                 if let Some(m) = v.as_object_mut() {

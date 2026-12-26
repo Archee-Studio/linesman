@@ -12,7 +12,7 @@ use crate::drive::{
     compute_bearing_loads, node_envelope_bbox_mm, required_housing_area_m2, signature, size_gear, skid_ratio,
 };
 use crate::drive_sheet::{CONVENTION, footprint, general_arrangement, node_dims, node_features, node_sheet};
-use crate::dxf_ir::{SheetIR, ingest_dxf_path, read_capped};
+use crate::dxf_ir::{AS_PRINTED, SheetIR, ingest_dxf_path, read_capped};
 use crate::envelope::emit_envelope_step;
 use crate::error::{Error, Result};
 use crate::limits::Limits;
@@ -167,6 +167,8 @@ pub fn write_drive_task(spec: &DriveSpec, out: &Path) -> Result<()> {
     );
     md.push_str(RULES);
     md.push_str(CONVENTION);
+    md.push('\n');
+    md.push_str(AS_PRINTED);
     md.push_str(
         "\n## Bearing catalogue\n\nThe catalogue for this task. Sizes follow ISO 15 and ISO 355. The rating C is computed \
          from them and is no maker's value.\n\n| Bearing | Kind | d | D | B | C kN | e | X | Y |\n|---|---|---|---|---|---|---|---|---|\n",
@@ -460,12 +462,12 @@ fn arrangement_score(
     }
     let features: Vec<Feature> = marks.iter().flat_map(|m| m.features.iter().cloned()).collect();
     let got = match_features(&sheet.segs, &features, 0.5);
-    let named = marks
+    let mut unnamed: Vec<usize> = marks
         .iter()
         .flat_map(|m| m.boxes.iter().map(move |b| (m.node, b)))
         .filter(|(node, b)| {
             let name = format!("N{node}");
-            sheet.texts.iter().any(|t| {
+            !sheet.texts.iter().any(|t| {
                 t.text == name
                     && t.anchor[0] >= b[0]
                     && t.anchor[0] <= b[2]
@@ -473,13 +475,34 @@ fn arrangement_score(
                     && t.anchor[1] <= b[3]
             })
         })
-        .count();
-    let names = named as f64 / (2 * marks.len()) as f64;
+        .map(|(node, _)| node)
+        .collect();
+    let names = 1.0 - unnamed.len() as f64 / (2 * marks.len()) as f64;
+    unnamed.dedup();
     let score = got.score * (0.7 + 0.3 * names);
     if score < 1.0 {
+        let mut at = 0;
+        let mut undrawn = Vec::new();
+        for m in &marks {
+            let next = at + m.features.len();
+            if got.drawn[at..next].iter().any(|s| *s < 1.0) {
+                undrawn.push(m.node);
+            }
+            at = next;
+        }
         notes.push(format!("ga.dxf: {:.0}% matches the stated machine", 100.0 * score));
+        for (list, what) in [(undrawn, "not drawn as stated"), (unnamed, "without its name in the box")] {
+            if !list.is_empty() {
+                let names: Vec<String> = list.iter().take(5).map(|n| format!("N{n}")).collect();
+                notes.push(format!("ga.dxf: {} nodes {what}, for example {}", list.len(), names.join(", ")));
+            }
+        }
     }
     score
+}
+
+fn short(name: &str) -> String {
+    name.chars().take(40).collect()
 }
 
 fn bom_score(bom: &[BomEntry], nodes: &[DriveNode], notes: &mut Vec<String>) -> f64 {
@@ -498,7 +521,17 @@ fn bom_score(bom: &[BomEntry], nodes: &[DriveNode], notes: &mut Vec<String>) -> 
         want.iter().filter(|(k, q)| got.get(*k) == Some(q)).count() as f64 / want.len().max(got.len()).max(1) as f64;
     let score = 0.5 * same as f64 / all.max(1.0) + 0.5 * rows;
     if score < 1.0 {
-        notes.push(format!("master_bom.json: {:.0}% matches the stated machine", 100.0 * score));
+        let bad = want.iter().filter(|(k, q)| got.get(*k) != Some(q)).map(|(k, q)| format!("{q} x {}", k.0));
+        let bad: Vec<String> = bad.take(3).collect();
+        let odd: Vec<String> = got.keys().filter(|k| !want.contains_key(*k)).map(|k| short(&k.0)).take(3).collect();
+        let mut note = format!("master_bom.json: {:.0}% matches the stated machine", 100.0 * score);
+        if !bad.is_empty() {
+            note += &format!("; it needs {}", bad.join(", "));
+        }
+        if !odd.is_empty() {
+            note += &format!("; not in the machine: {}", odd.join(", "));
+        }
+        notes.push(note);
     }
     score
 }
@@ -539,7 +572,7 @@ pub fn grade_drive(answer: &Path, spec: &DriveSpec, limits: &Limits) -> Result<V
     let skid = design.skid_deflection_ratio;
     let skid_ok = (skid - skid_ratio(&design.nodes)).abs() <= 2e-5 && skid <= MAX_SKID_DEFLECTION_RATIO;
     if !skid_ok {
-        notes.push("skid deflection is wrong".into());
+        notes.push("design_manifest.json: skid_deflection_ratio is wrong".into());
     }
     let arrangement = arrangement_score(&answer.join("ga.dxf"), spec, &design.nodes, limits, &mut notes);
     let bill = bom_score(&bom, &design.nodes, &mut notes);

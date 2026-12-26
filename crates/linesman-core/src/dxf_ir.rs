@@ -4,7 +4,10 @@ use std::io::Cursor;
 use std::path::Path;
 
 use acadrust::entities::attribute_definition::{HorizontalAlignment, VerticalAlignment};
-use acadrust::entities::{BoundaryEdge, Dimension, EntityType, TextHorizontalAlignment, TextVerticalAlignment};
+use acadrust::entities::{
+    BoundaryEdge, Dimension, EntityCommon, EntityType, TextHorizontalAlignment, TextVerticalAlignment,
+};
+use acadrust::types::{Color, Transparency};
 use acadrust::{CadDocument, DwgReader, DxfReader};
 use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};
@@ -216,10 +219,73 @@ impl Affine2D {
     }
 }
 
+const LEAST_INK: f64 = 0.15;
+
+pub const AS_PRINTED: &str = "\
+Drawings are read as they print on white paper. Whatever is on a layer that is off, frozen or set not to print, is \
+white or nearly white, or is almost fully transparent does not count. Colour 7 prints black.
+";
+
+#[derive(Clone, Copy)]
+struct LayerLook {
+    linetype: LinetypeClass,
+    frozen: bool,
+    shown: bool,
+    ink: f64,
+    solid: f64,
+}
+
+impl Default for LayerLook {
+    fn default() -> Self {
+        Self { linetype: LinetypeClass::Solid, frozen: false, shown: true, ink: 1.0, solid: 1.0 }
+    }
+}
+
+#[derive(Clone)]
+struct Look {
+    layer: String,
+    linetype: LinetypeClass,
+    frozen: bool,
+    shown: bool,
+    ink: f64,
+    solid: f64,
+}
+
+impl Look {
+    fn paper() -> Self {
+        Self { layer: String::new(), linetype: LinetypeClass::Solid, frozen: false, shown: true, ink: 1.0, solid: 1.0 }
+    }
+
+    fn visible(&self) -> bool {
+        self.shown && !self.frozen && self.ink * self.solid >= LEAST_INK
+    }
+}
+
+fn ink(color: Color) -> Option<f64> {
+    match color {
+        Color::Rgb { r, g, b } => Some(1.0 - f64::from(r.min(g).min(b)) / 255.0),
+        Color::Index(255) => Some(0.0),
+        Color::Index(_) => Some(1.0),
+        Color::ByLayer | Color::ByBlock | Color::None => None,
+    }
+}
+
+fn solid(t: Transparency) -> Option<f64> {
+    t.explicit_alpha().map(|a| 1.0 - f64::from(a) / 255.0)
+}
+
+fn white_words(text: &str) -> bool {
+    let code = |mark: &str| {
+        text.split(mark).skip(1).filter_map(|t| t.split(';').next()?.trim().parse::<i64>().ok()).collect::<Vec<_>>()
+    };
+    let faint = |c: Color| ink(c).is_some_and(|v| v < LEAST_INK);
+    code("\\C").contains(&255) || code("\\c").into_iter().any(|v| faint(Color::from_true_color_value(v as i32)))
+}
+
 struct LiftCtx<'a> {
     doc: &'a CadDocument,
     limits: &'a Limits,
-    layer_lt: HashMap<String, (LinetypeClass, bool)>,
+    layers: HashMap<String, LayerLook>,
     dim_lfac_map: HashMap<String, f64>,
     segs: Vec<Seg2D>,
     texts: Vec<TextFact>,
@@ -262,26 +328,26 @@ impl<'a> LiftCtx<'a> {
         Ok(())
     }
 
-    fn resolve_layer_and_linetype(
-        &self,
-        raw_layer: &str,
-        raw_linetype: &str,
-        inherited_layer: &str,
-        inherited_lt: LinetypeClass,
-    ) -> (String, LinetypeClass, bool) {
-        let up = raw_layer.trim().to_ascii_uppercase();
-        let eff_layer =
-            if (up.is_empty() || up == "0") && !inherited_layer.is_empty() { inherited_layer.to_string() } else { up };
-        let (layer_class, layer_vis) = self.layer_lt.get(&eff_layer).copied().unwrap_or((LinetypeClass::Solid, true));
-        let lt_raw = raw_linetype.trim();
-        let lt = if lt_raw.eq_ignore_ascii_case("BYBLOCK") {
-            inherited_lt
-        } else if lt_raw.is_empty() || lt_raw.eq_ignore_ascii_case("BYLAYER") {
-            layer_class
+    fn look(&self, common: &EntityCommon, parent: &Look) -> Look {
+        let up = common.layer.trim().to_ascii_uppercase();
+        let floating = (up.is_empty() || up == "0") && !parent.layer.is_empty();
+        let layer = if floating { parent.layer.clone() } else { up };
+        let own = self.layers.get(&layer).copied().unwrap_or_default();
+        let raw = common.linetype.trim();
+        let linetype = if raw.eq_ignore_ascii_case("BYBLOCK") {
+            parent.linetype
+        } else if raw.is_empty() || raw.eq_ignore_ascii_case("BYLAYER") {
+            own.linetype
         } else {
-            classify_linetype(self.doc, lt_raw)
+            classify_linetype(self.doc, raw)
         };
-        (eff_layer, lt, layer_vis)
+        let ink = if common.color == Color::ByBlock { parent.ink } else { ink(common.color).unwrap_or(own.ink) };
+        let solid = if common.transparency == Transparency::ByBlock {
+            parent.solid
+        } else {
+            solid(common.transparency).unwrap_or(own.solid)
+        };
+        Look { layer, linetype, frozen: own.frozen || parent.frozen || common.invisible, shown: own.shown, ink, solid }
     }
 
     fn push_seg(&mut self, a: [f64; 2], b: [f64; 2], layer: &str, lt: LinetypeClass) {
@@ -301,18 +367,17 @@ impl<'a> LiftCtx<'a> {
         &mut self,
         entity: &EntityType,
         xf: &Affine2D,
-        inherited_layer: &str,
-        inherited_lt: LinetypeClass,
+        parent: &Look,
         depth: usize,
         allow_viewports: bool,
     ) -> Result<()> {
         self.check_entity_budget()?;
         let common = entity.as_entity().common();
-        let (layer_up, linetype, layer_vis) =
-            self.resolve_layer_and_linetype(&common.layer, &common.linetype, inherited_layer, inherited_lt);
-        if !layer_vis || common.invisible {
+        let look = self.look(common, parent);
+        if look.frozen || !(look.visible() || matches!(entity, EntityType::Insert(_))) {
             return Ok(());
         }
+        let (layer_up, linetype) = (look.layer.clone(), look.linetype);
 
         match entity {
             EntityType::Line(l) => {
@@ -431,7 +496,7 @@ impl<'a> LiftCtx<'a> {
             }
             EntityType::MText(m) => {
                 let pt = xf.apply([m.insertion_point.x, m.insertion_point.y]);
-                if self.check_pt(pt) {
+                if self.check_pt(pt) && !white_words(&m.value) {
                     self.texts.push(TextFact {
                         area: mtext_area(m, pt, m.height * xf.linear_scale()),
                         text: m.value.trim().to_string(),
@@ -442,12 +507,14 @@ impl<'a> LiftCtx<'a> {
                 }
             }
             EntityType::AttributeEntity(att) => {
-                self.lift_attrib(att, xf, &layer_up, linetype);
+                self.lift_attrib(att, xf, &look);
             }
             EntityType::Dimension(d) => {
                 let at = |v: &acadrust::types::Vector3| xf.apply([v.x, v.y]);
                 let gap = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-                let (label, reach) = self.dim_block(&d.base().block_name);
+                let Some((label, reach)) = self.dim_block(&d.base().block_name, &look) else {
+                    return Ok(());
+                };
                 let (kind, points, measured) = match &**d {
                     Dimension::Linear(x) => {
                         let (p, q) = (at(&x.first_point), at(&x.second_point));
@@ -550,7 +617,7 @@ impl<'a> LiftCtx<'a> {
             }
             EntityType::Insert(ins) => {
                 for att in &ins.attributes {
-                    self.lift_attrib(att, xf, &layer_up, linetype);
+                    self.lift_attrib(att, xf, &look);
                 }
 
                 let blk_up = ins.block_name.trim().to_ascii_uppercase();
@@ -611,7 +678,7 @@ impl<'a> LiftCtx<'a> {
                             }
                             for h in &handles {
                                 if let Some(child_ent) = self.doc.get_entity(*h) {
-                                    self.lift_entity(child_ent, &combined, &layer_up, linetype, depth + 1, false)?;
+                                    self.lift_entity(child_ent, &combined, &look, depth + 1, false)?;
                                 }
                             }
                         }
@@ -627,11 +694,28 @@ impl<'a> LiftCtx<'a> {
         self.check_seg_budget()
     }
 
-    fn dim_block(&self, name: &str) -> (Option<TextFact>, Vec<[f64; 2]>) {
+    fn dim_block(&self, name: &str, parent: &Look) -> Option<(Option<TextFact>, Vec<[f64; 2]>)> {
         let mut label = None;
         let mut reach = Vec::new();
+        let (mut lines, mut words) = ([0, 0], [0, 0]);
         let handles = self.lookup_block(name).map(|b| b.entity_handles.clone()).unwrap_or_default();
         for e in handles.iter().take(200).filter_map(|h| self.doc.get_entity(*h)) {
+            let common = e.as_entity().common();
+            let text = match e {
+                EntityType::MText(m) => Some(&m.value),
+                EntityType::Text(t) => Some(&t.value),
+                _ => None,
+            };
+            let seen = self.look(common, parent).visible() && !text.is_some_and(|t| white_words(t));
+            let count = match e {
+                EntityType::Line(_) => &mut lines,
+                _ if text.is_some() => &mut words,
+                _ => continue,
+            };
+            count[usize::from(seen)] += 1;
+            if !seen {
+                continue;
+            }
             match e {
                 EntityType::Line(l) => reach.extend([[l.start.x, l.start.y], [l.end.x, l.end.y]]),
                 EntityType::MText(m) => {
@@ -660,24 +744,16 @@ impl<'a> LiftCtx<'a> {
         if let Some(t) = &label {
             reach.extend([[t.area[0], t.area[1]], [t.area[2], t.area[3]]]);
         }
-        (label, reach)
+        let hidden = |n: [usize; 2]| n[0] > 0 && n[1] == 0;
+        (!hidden(lines) && !hidden(words)).then_some((label, reach))
     }
 
-    fn lift_attrib(
-        &mut self,
-        att: &acadrust::entities::AttributeEntity,
-        xf: &Affine2D,
-        inherited_layer: &str,
-        inherited_lt: LinetypeClass,
-    ) {
-        if att.flags.invisible || att.common.invisible {
+    fn lift_attrib(&mut self, att: &acadrust::entities::AttributeEntity, xf: &Affine2D, parent: &Look) {
+        let look = self.look(&att.common, parent);
+        if att.flags.invisible || !look.visible() {
             return;
         }
-        let (layer_up, _, layer_vis) =
-            self.resolve_layer_and_linetype(&att.common.layer, &att.common.linetype, inherited_layer, inherited_lt);
-        if !layer_vis {
-            return;
-        }
+        let layer_up = look.layer;
         let (value, raw_pt, raw_height) = if let Some(mtext) = att.embedded_mtext.as_deref() {
             (mtext.value.trim().to_string(), [mtext.insertion_point.x, mtext.insertion_point.y], mtext.height)
         } else {
@@ -1058,10 +1134,17 @@ fn classify_linetype(doc: &CadDocument, name: &str) -> LinetypeClass {
 }
 
 fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
-    let mut layer_lt: HashMap<String, (LinetypeClass, bool)> = HashMap::new();
+    let mut layers: HashMap<String, LayerLook> = HashMap::new();
     for layer in doc.layers.iter() {
-        let vis = !layer.flags.frozen && !layer.name.eq_ignore_ascii_case("DEFPOINTS");
-        layer_lt.insert(layer.name.to_ascii_uppercase(), (classify_linetype(doc, &layer.line_type), vis));
+        let name = layer.name.trim().to_ascii_uppercase();
+        let look = LayerLook {
+            linetype: classify_linetype(doc, &layer.line_type),
+            frozen: layer.flags.frozen,
+            shown: !layer.flags.off && layer.is_plottable && name != "DEFPOINTS",
+            ink: ink(layer.color).unwrap_or(1.0),
+            solid: solid(layer.transparency).unwrap_or(1.0),
+        };
+        layers.insert(name, look);
     }
 
     let mut dim_lfac_map: HashMap<String, f64> = HashMap::new();
@@ -1073,7 +1156,7 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
     let mut ctx = LiftCtx {
         doc,
         limits,
-        layer_lt,
+        layers,
         dim_lfac_map,
         segs: Vec::new(),
         texts: Vec::new(),
@@ -1088,11 +1171,12 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
     };
 
     let identity = Affine2D::identity();
+    let paper = Look::paper();
     let has_model_space = doc.block_records.get("*Model_Space").is_some_and(|br| !br.entity_handles.is_empty());
 
     if has_model_space {
         for entity in doc.model_space_entities() {
-            ctx.lift_entity(entity, &identity, "", LinetypeClass::Solid, 0, true)?;
+            ctx.lift_entity(entity, &identity, &paper, 0, true)?;
         }
         for br in doc.block_records.iter() {
             if br.is_paper_space() {
@@ -1100,14 +1184,14 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
                     if let Some(ent) = doc.get_entity(*h)
                         && matches!(ent, EntityType::Viewport(_))
                     {
-                        ctx.lift_entity(ent, &identity, "", LinetypeClass::Solid, 0, true)?;
+                        ctx.lift_entity(ent, &identity, &paper, 0, true)?;
                     }
                 }
             }
         }
     } else {
         for entity in doc.entities() {
-            ctx.lift_entity(entity, &identity, "", LinetypeClass::Solid, 0, true)?;
+            ctx.lift_entity(entity, &identity, &paper, 0, true)?;
         }
     }
 

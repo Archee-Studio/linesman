@@ -14,6 +14,7 @@ pub mod limits;
 pub mod part;
 pub mod part_grade;
 pub mod part_sheet;
+pub mod places;
 pub mod reverse_fold;
 pub mod review;
 pub mod seal;

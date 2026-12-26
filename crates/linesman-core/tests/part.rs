@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 mod common;
 
-use linesman_core::draw::{Ent, Measure, OUTLINE, Sheet};
+use linesman_core::draw::{CENTER, DIMS, Ent, HIDDEN, Measure, OUTLINE, Sheet};
 use linesman_core::dxf_ir::ingest_dxf_bytes;
 use linesman_core::families::{FAMILIES, plan, sample};
 use linesman_core::limits::Limits;
@@ -162,5 +162,67 @@ fn twice_everything_is_not_worth_more() {
         }
         let v = show(family, "200 extra dimensions", &s.to_dxf(), &p);
         assert!(v < 0.75, "{v}");
+    }
+}
+
+#[test]
+fn lines_that_do_not_print_score_zero() {
+    for family in FAMILIES {
+        let p = plan(family, &sample(family, 5, false)).unwrap();
+        let good = draft(&p).unwrap().sheet.to_dxf();
+        let part = [OUTLINE, HIDDEN, CENTER];
+        for way in common::HIDDEN_WAYS {
+            assert_eq!(show(family, way, &common::look(&good, &part, way), &p), 0.0, "{family} {way}");
+        }
+        for way in common::SEEN_WAYS {
+            assert_eq!(show(family, way, &common::look(&good, &part, way), &p), 1.0, "{family} {way}");
+        }
+    }
+}
+
+#[test]
+fn dimensions_that_do_not_print_do_not_count() {
+    for family in FAMILIES {
+        let p = plan(family, &sample(family, 5, false)).unwrap();
+        let good = draft(&p).unwrap().sheet.to_dxf();
+        for way in common::HIDDEN_WAYS.into_iter().filter(|w| !w.contains("block")) {
+            let v = show(family, &format!("dimensions: {way}"), &common::look(&good, &[DIMS], way), &p);
+            assert!(v < 0.45, "{family} {way} {v}");
+        }
+    }
+}
+
+#[test]
+fn a_note_names_the_dimension_and_the_reason() {
+    let p = plan("bracket", &sample("bracket", 5, false)).unwrap();
+    let mut s = draft(&p).unwrap().sheet;
+    for e in &mut s.ents {
+        if let Ent::Dim(d) = e
+            && let Measure::Radius { c, r, angle } = d.measure
+        {
+            d.measure = Measure::Radius { c, r, angle: angle - 180.0 };
+        }
+    }
+    let v = grade(&s.to_dxf(), &p).verdict;
+    let note = v.notes.iter().find(|n| n.starts_with("dims.attached")).unwrap();
+    assert!(note.contains("dimension R") && note.contains("for bend_radius ends at ("), "{note}");
+    assert!(v.score < 1.0);
+}
+
+#[test]
+fn every_note_says_something() {
+    for family in FAMILIES {
+        let p = plan(family, &sample(family, 5, false)).unwrap();
+        let good = draft(&p).unwrap().sheet;
+        for skip in 0..good.ents.len() {
+            let mut s = good.clone();
+            s.ents.remove(skip);
+            for n in grade(&s.to_dxf(), &p).verdict.notes {
+                assert!(n.split_once(": ").is_some_and(|t| t.1.len() > 5), "{family} {skip}: {n}");
+            }
+        }
+        for n in grade(&Sheet::default().to_dxf(), &p).verdict.notes {
+            assert!(n.split_once(": ").is_some_and(|t| t.1.len() > 5), "{family}: {n}");
+        }
     }
 }

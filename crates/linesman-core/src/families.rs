@@ -324,6 +324,7 @@ impl Dims {
             deviations: false,
             times: 1,
             measure,
+            also: Vec::new(),
         });
         let last = self.0.len() - 1;
         &mut self.0[last]
@@ -941,7 +942,8 @@ fn bracket(i: &Inputs<'_>) -> Built {
     let mut d = Dims(Vec::new());
     d.wide("length", Side::Front, [0.0, h], [a, t]);
     d.high("height", Side::Front, [a, 0.0], [0.0, h]);
-    d.high("thickness", Side::Front, [a, 0.0], [a, t]);
+    d.high("thickness", Side::Front, [a, 0.0], [a, t]).also =
+        vec![Measure::Across { p1: [0.0, h], p2: [t, h], vertical: false }];
     d.radius("bend_radius", Side::Front, [out, out], r, 225.0);
     d.round("hole", Side::Top, holes[1], hole, 30.0).times = 2;
     d.wide("hole_edge", Side::Top, holes[0], [a, holes[0][1]]);

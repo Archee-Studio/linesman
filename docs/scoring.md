@@ -20,6 +20,9 @@ states the sizes, `calc` makes the entrant work some of them out from a standard
 Every task scores from 0 to 1. A track scores the mean of its tasks and the set scores the mean of its tracks. A missing,
 broken or oversized answer scores 0. Notes in the report can give answers away; `--blind` leaves them out.
 
+Drawings are read as they print on white paper. Whatever is on a layer that is off, frozen or set not to print, is white or
+nearly white, or is almost fully transparent does not count, also through blocks. Colour 7 prints black.
+
 ### part
 
 The grader finds each view on the sheet and compares its lines with the true part at 0.05 mm: the share that is there
@@ -40,8 +43,9 @@ Families without fits or surface marks share the weight among the rest.
 
 ### review
 
-A finding counts when its kind and its correction are right and it points within 15 mm of the mistake. The score is
-`review.recall` times `review.precision`.
+A finding counts when its kind and its correction are right and it points within 15 mm of the mistake. For a
+missing dimension any edge or centre it could measure will do, in any view that shows it. The score is `review.recall`
+times `review.precision`.
 
 ### fold
 

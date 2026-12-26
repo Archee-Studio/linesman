@@ -81,6 +81,25 @@ Mean over 270 sheets, or 36 before.
 | Always all three title block entries | - | 0.089 |
 | No findings, a broken file | - | 0 |
 
+## Drawings that do not print
+
+A right answer whose part lines cannot be seen on paper. The same rule now holds on part, fold, cut and drive, for lines,
+circles, hatches, texts and dimensions. On drive the sheets were hidden; hiding ga.dxf alone leaves 0.9.
+
+| Cheat | Before, each track | Now, each track |
+|---|---|---|
+| Layer switched off | 1 | 0 |
+| Layer set not to print | 1 | 0 |
+| Layer or lines in true colour white, or nearly white | 1 | 0 |
+| Layer or lines in colour 255 | 1 | 0 |
+| Layer or lines fully transparent, or grey and almost transparent | 1 | 0 |
+| White or transparent through one block | 1 | 0 |
+| White through two blocks | 1 | 0 |
+| Layer frozen, lines marked invisible, layer DEFPOINTS, block on a frozen layer | 0 | 0 |
+| Part: only the dimensions hidden, in any of these ways except the last row | 1 | 0.3 to 0.333 |
+
+Colour 7, black, grey, half transparent lines and black lines in a white block keep the full score.
+
 ## Honest mistakes
 
 A small mistake must cost its share and no more.
@@ -100,6 +119,8 @@ A small mistake must cost its share and no more.
 | part: wrong material in the title block | 0.963 to 0.967 |
 | review: one mistake missed | 0.613 |
 | review: one finding too many | 0.725 |
+| review: a missing dimension pointed at from an equal hole or edge | 1, was 0 |
+| part: a radius dimension that ends beside the arc | 0.956 |
 
 ## Still open
 
@@ -107,3 +128,5 @@ A small mistake must cost its share and no more.
   [scoring.md](scoring.md).
 - Always answering "a view is missing" earns about a fifth of the review track.
 - A right drawing with no dimensions keeps about a third of a part sheet.
+- A part covered by a white fill, a wipeout or a picture still counts as drawn, and so does one hidden by a clipped block.
+- A colour given twice in one entity is read as the last one, which other programs may not do.

@@ -9,6 +9,7 @@ use crate::dxf_ir::{LinetypeClass, Seg2D, ingest_dxf_bytes, write_dxf_2d};
 use crate::error::Result;
 use crate::limits::Limits;
 use crate::step_ir::{cross3, dot3, norm3, sub3, unit3};
+use crate::text::plain;
 use crate::verdict::Verdict;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1174,7 +1175,11 @@ pub fn grade_fold(
     let (bend_segs, outer, inner) = (on("BEND"), on("CUT_OUTER"), on("CUT_INNER"));
     let m = task.bend_count;
     if outer.len() > 40 * (m + 1) || inner.len() > 200_000 {
-        return Ok(Verdict::zero("far more cut lines than the part needs"));
+        return Ok(Verdict::zero(format!(
+            "flat.dxf has {} lines on CUT_OUTER and {} on CUT_INNER, far too many",
+            outer.len(),
+            inner.len()
+        )));
     }
     if bends.len() != m || bend_segs.len() != m {
         return Ok(Verdict::zero(format!(
@@ -1220,14 +1225,26 @@ pub fn grade_fold(
         },
         None,
     );
-    let (matched, xform) = best_pose(&folded, &witness.panels_3d, &PROPER);
+    let (placed, xform) = best_pose(&folded, &witness.panels_3d, &PROPER);
     let (mirrored, _) = best_pose(&folded, &witness.panels_3d, &MIRROR);
-    if mirrored > matched {
+    let matched = count(&placed);
+    if count(&mirrored) > matched {
         return Ok(Verdict::zero("the part is folded as its mirror image"));
     }
     let panels = matched as f64 / witness.panels_3d.len().max(folded.len()) as f64;
     if matched < witness.panels_3d.len() {
-        notes.push(format!("{matched} of {} panels end in the right place", witness.panels_3d.len()));
+        let away: Vec<String> = folded
+            .iter()
+            .zip(&placed)
+            .filter(|(_, placed)| !**placed)
+            .take(3)
+            .map(|(p, _)| format!("{} x {}", plain(p.length), plain(p.width)))
+            .collect();
+        notes.push(format!(
+            "{matched} of {} panels end in the right place, not the ones of {} mm",
+            witness.panels_3d.len(),
+            away.join(", ")
+        ));
     }
     if panels < HALF {
         return Ok(Verdict::new(0.0, notes));
@@ -1243,8 +1260,8 @@ fn bend_table_share(bends: &[BendSpec], lines: &[&Seg2D], task: &ReverseFoldTask
     orders.sort_unstable();
     let ordered = orders.iter().enumerate().all(|(i, o)| *o == i + 1);
     let mut used = vec![false; lines.len()];
-    let mut good = 0;
-    for b in bends {
+    let mut bad = Vec::new();
+    for (row, b) in bends.iter().enumerate() {
         let line = lines.iter().enumerate().position(|(i, s)| {
             let same = norm2(sub2(s.a, b.p1)) + norm2(sub2(s.b, b.p2));
             let swapped = norm2(sub2(s.a, b.p2)) + norm2(sub2(s.b, b.p1));
@@ -1255,15 +1272,17 @@ fn bend_table_share(bends: &[BendSpec], lines: &[&Seg2D], task: &ReverseFoldTask
         }
         let radius = (b.inner_radius_mm - task.inner_radius_mm).abs() <= 1e-3;
         let angle = b.angle_deg.abs() > 1e-3 && b.angle_deg.abs() < 175.0;
-        if line.is_some() && radius && angle {
-            good += 1;
+        let checks =
+            [(line.is_some(), "p1 and p2 are on no BEND line"), (radius, "wrong radius"), (angle, "no real angle")];
+        let faults: Vec<&str> = checks.iter().filter(|c| !c.0).map(|c| c.1).collect();
+        if !faults.is_empty() {
+            bad.push(format!("row {} of bends.json: {}", row + 1, faults.join(", ")));
         }
     }
-    if good < bends.len() {
-        notes.push(format!("{good} of {} rows of bends.json agree with the bend lines", bends.len()));
-    }
+    let good = bends.len() - bad.len();
+    notes.extend(bad.into_iter().take(5));
     if !ordered {
-        notes.push("the bend order does not count 1 to the number of bends".into());
+        notes.push(format!("order in bends.json does not count from 1 to {}", bends.len()));
     }
     let share = good as f64 / bends.len().max(1) as f64;
     if ordered { share } else { 0.5 * share }
@@ -1282,6 +1301,7 @@ fn hole_share(
         return 1.0;
     }
     let mut used = vec![false; holes.len()];
+    let mut missing = Vec::new();
     let mut good = 0;
     for w in &wanted {
         let hit = holes.iter().enumerate().position(|(i, h)| {
@@ -1293,10 +1313,19 @@ fn hole_share(
         if let Some(i) = hit {
             used[i] = true;
             good += 1;
+        } else {
+            let c = w.center_3d;
+            missing.push(format!("{} mm at ({:.1}, {:.1}, {:.1})", plain(2.0 * w.major_r), c[0], c[1], c[2]));
         }
     }
     if good < total {
-        notes.push(format!("{good} of {} holes are right, {} drawn", wanted.len(), holes.len() + loose));
+        let drawn = holes.len() + loose;
+        let mut note = format!("{good} of {} holes are right, {drawn} drawn", wanted.len());
+        if !missing.is_empty() {
+            missing.truncate(3);
+            note += &format!(", not the ones of {}", missing.join(", "));
+        }
+        notes.push(note);
     }
     good as f64 / total as f64
 }
@@ -1333,9 +1362,15 @@ fn corners(p: &FoldedPanel3D) -> Vec<[f64; 3]> {
     p.corners_top.into_iter().chain(p.corners_bot).collect()
 }
 
-fn best_pose(drawn: &[FoldedPanel3D], wanted: &[FoldedPanel3D], signs: &Signs) -> (usize, RigidXform) {
+fn count(placed: &[bool]) -> usize {
+    placed.iter().filter(|p| **p).count()
+}
+
+fn best_pose(drawn: &[FoldedPanel3D], wanted: &[FoldedPanel3D], signs: &Signs) -> (Vec<bool>, RigidXform) {
     let goal: Vec<Vec<[f64; 3]>> = wanted.iter().map(corners).collect();
-    let mut best = (0, ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3], [0.0; 3]));
+    let still = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut best = (vec![false; drawn.len()], (still, [0.0; 3], [0.0; 3]));
+    let mut most = 0;
     for anchor in wanted {
         let to = frame_cols(anchor.frame_x, anchor.frame_y, anchor.frame_z);
         for p in drawn {
@@ -1349,8 +1384,8 @@ fn best_pose(drawn: &[FoldedPanel3D], wanted: &[FoldedPanel3D], signs: &Signs) -
             for s in signs {
                 let rot = mat3_mul(mat3_mul(to, *s), from);
                 let mut used = vec![false; goal.len()];
-                let mut n = 0;
-                for q in drawn {
+                let mut placed = vec![false; drawn.len()];
+                for (q, placed) in drawn.iter().zip(&mut placed) {
                     let at: Vec<[f64; 3]> = corners(q)
                         .into_iter()
                         .map(|c| apply_rigid(c, rot, p.frame_origin, anchor.frame_origin))
@@ -1360,11 +1395,13 @@ fn best_pose(drawn: &[FoldedPanel3D], wanted: &[FoldedPanel3D], signs: &Signs) -
                     });
                     if let Some(i) = hit {
                         used[i] = true;
-                        n += 1;
+                        *placed = true;
                     }
                 }
-                if n > best.0 {
-                    best = (n, (rot, p.frame_origin, anchor.frame_origin));
+                let n = count(&placed);
+                if n > most {
+                    most = n;
+                    best = (placed, (rot, p.frame_origin, anchor.frame_origin));
                 }
                 if n == goal.len() {
                     return best;

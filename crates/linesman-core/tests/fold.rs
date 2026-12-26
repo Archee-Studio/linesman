@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{broken, grid, huge, one_spot, scribble};
+use common::{HIDDEN_WAYS, SEEN_WAYS, broken, grid, huge, look, one_spot, scribble};
 use linesman_core::limits::Limits;
 use linesman_core::reverse_fold::{BendSpec, ReverseFoldTask, ReverseFoldWitness, gen_fold, grade_fold};
 
@@ -114,6 +114,22 @@ fn a_small_error_costs_its_share() {
             let flat = w.flat_dxf.replace("\nCUT_INNER\n", "\nNOTES\n");
             let none = score("no holes", part, &flat, &w.bends);
             assert!((0.74..0.76).contains(&none), "{none}");
+        }
+    }
+}
+
+#[test]
+fn lines_that_do_not_print_score_zero() {
+    for part in &parts() {
+        let w = &part.1;
+        for way in HIDDEN_WAYS {
+            for layers in [&["CUT_OUTER", "CUT_INNER", "BEND"][..], &["CUT_OUTER"], &["BEND"]] {
+                assert_eq!(score(way, part, &look(&w.flat_dxf, layers, way), &w.bends), 0.0, "{way} {layers:?}");
+            }
+        }
+        for way in SEEN_WAYS {
+            let flat = look(&w.flat_dxf, &["CUT_OUTER", "CUT_INNER", "BEND"], way);
+            assert_eq!(score(way, part, &flat, &w.bends), 1.0, "{way}");
         }
     }
 }

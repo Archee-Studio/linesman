@@ -3,10 +3,12 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::draw::{Ent, Measure, Pt};
+use crate::draw::{Ent, Pt};
+use crate::dxf_ir::pt_to_seg_dist;
 use crate::part::{Kind, PartPlan, Side};
 use crate::part_grade::{pair_up, side_name};
 use crate::part_sheet::{Drafted, draft, wording};
+use crate::places::{Place, places};
 use crate::text::{first_number, normal, plain};
 use crate::verdict::Verdict;
 
@@ -47,7 +49,7 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Planted {
     pub kind: Fault,
-    pub spots: Vec<Pt>,
+    pub spots: Vec<Place>,
     pub area: [f64; 4],
     pub should: String,
 }
@@ -65,8 +67,8 @@ Write findings.json: a list of {\"kind\", \"x\", \"y\", \"should\"}. x and y are
 should are one of:
 
 - wrong-value: a dimension shows the wrong number. Point at its text; should is the right number.
-- missing-dim: a dimension the request needs is not there. Point at the edge or centre it should measure; should is \
-its value.
+- missing-dim: a dimension the request needs is not there. Point at an edge or centre it should measure, in any \
+view that shows it; where equal holes or edges share the dimension, any of them will do. should is its value.
 - wrong-fit: a dimension shows the wrong fit. Point at its text; should is the right fit designation.
 - wrong-title-field: part, material or scale is wrong in the title block. Point at the text; should is the right entry.
 - missing-view: a view the request asks for is not there. Point at where first-angle projection puts it; should is \
@@ -78,18 +80,6 @@ mistakes found times the share of findings that are right, so a guess costs as m
 
 fn on(at: Pt, s: f64, p: Pt) -> Pt {
     [at[0] + s * p[0], at[1] + s * p[1]]
-}
-
-fn ends(m: &Measure) -> Vec<Pt> {
-    match *m {
-        Measure::Across { p1, p2, .. } => vec![p1, p2, [(p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0]],
-        Measure::Diameter { c, r, .. } | Measure::Radius { c, r, .. } => {
-            let mut list: Vec<Pt> = (0..24).map(|k| crate::draw::polar(c, r, 15.0 * f64::from(k))).collect();
-            list.push(c);
-            list
-        }
-        Measure::Angle { v, p1, p2 } => vec![v, p1, p2],
-    }
 }
 
 pub fn gen_review(plan: &PartPlan, seed: u64) -> Option<Review> {
@@ -126,7 +116,7 @@ fn dim_at(d: &Drafted, id: &str) -> Option<(usize, Pt)> {
 }
 
 fn point(kind: Fault, at: Pt, should: String) -> Planted {
-    Planted { kind, spots: vec![at], area: [at[0], at[1], at[0], at[1]], should }
+    Planted { kind, spots: Vec::new(), area: [at[0], at[1], at[0], at[1]], should }
 }
 
 fn plant(
@@ -161,10 +151,9 @@ fn plant(
         Fault::MissingDim => {
             let want = free.into_iter().find(|w| w.fit.is_none() && !plan.finish.iter().any(|f| f.0 == w.id))?;
             let (i, at) = dim_at(d, &want.id)?;
-            let Ent::Dim(gone) = d.sheet.ents.remove(i) else { return None };
+            d.sheet.ents.remove(i);
             used.push(want.id.clone());
-            let mut spots = ends(&gone.measure);
-            spots.push(at);
+            let spots = places(plan, &d.views, want);
             Some(Planted { kind, spots, area: [at[0], at[1], at[0], at[1]], should: plain(want.value) })
         }
         Fault::WrongFit => {
@@ -193,7 +182,7 @@ fn plant(
                     *text = format!("{head} {wrong}");
                     Some(Planted {
                         kind,
-                        spots: vec![*at],
+                        spots: Vec::new(),
                         area: [at[0], at[1], at[0] + 40.0, at[1] + 3.5],
                         should: right.to_string(),
                     })
@@ -233,6 +222,7 @@ fn plant(
                 });
             }
             used.extend(ids);
+            d.views.retain(|v| v.0 != side);
             Some(Planted {
                 kind,
                 spots: Vec::new(),
@@ -243,18 +233,28 @@ fn plant(
     }
 }
 
+fn fits(f: &Finding, p: &Planted) -> bool {
+    let number = |v: f64| told(f).and_then(|t| first_number(&t)).is_some_and(|t| (t - v).abs() <= 0.011);
+    let near = |s: &Place| pt_to_seg_dist([f.x, f.y], s.a, s.b) <= REACH;
+    f.kind == p.kind && (close(f, p) && says(f, p) || p.spots.iter().any(|s| number(s.value) && near(s)))
+}
+
 fn close(f: &Finding, p: &Planted) -> bool {
     let a = p.area;
     let gap = [(a[0] - f.x).max(f.x - a[2]).max(0.0), (a[1] - f.y).max(f.y - a[3]).max(0.0)];
-    gap[0].hypot(gap[1]) <= REACH || p.spots.iter().any(|s| (s[0] - f.x).hypot(s[1] - f.y) <= REACH)
+    gap[0].hypot(gap[1]) <= REACH
+}
+
+fn told(f: &Finding) -> Option<String> {
+    match &f.should {
+        serde_json::Value::String(s) => Some(normal(s)),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 fn says(f: &Finding, p: &Planted) -> bool {
-    let said = match &f.should {
-        serde_json::Value::String(s) => normal(s),
-        serde_json::Value::Number(n) => n.to_string(),
-        _ => return false,
-    };
+    let Some(said) = told(f) else { return false };
     if matches!(p.kind, Fault::WrongValue | Fault::MissingDim) {
         return first_number(&said).zip(p.should.parse::<f64>().ok()).is_some_and(|(a, b)| (a - b).abs() <= 0.011);
     }
@@ -276,29 +276,48 @@ pub fn grade_review(findings: &[u8], faults: &[Planted]) -> Verdict {
         return Verdict::zero(format!("{} findings", list.len()));
     }
     if !list.iter().all(|f| f.x.is_finite() && f.y.is_finite()) {
-        return Verdict::zero("a finding has no real point");
+        return Verdict::zero("findings.json holds a finding whose x or y is no number");
     }
-    let near: Vec<Vec<usize>> = faults
-        .iter()
-        .map(|p| {
-            (0..list.len()).filter(|&i| list[i].kind == p.kind && close(&list[i], p) && says(&list[i], p)).collect()
-        })
-        .collect();
-    let hits = pair_up(&near).len() as f64;
+    let near: Vec<Vec<usize>> =
+        faults.iter().map(|p| (0..list.len()).filter(|&i| fits(&list[i], p)).collect()).collect();
+    let owner = pair_up(&near);
+    let hits = owner.len() as f64;
     let (recall, precision) = (hits / faults.len() as f64, hits / list.len() as f64);
     let notes = if recall < 1.0 || precision < 1.0 {
-        vec![format!("{hits} of {} mistakes found with {} findings", faults.len(), list.len())]
+        let missed = faults.iter().enumerate().filter(|(i, _)| !owner.values().any(|o| o == i)).map(|(_, p)| {
+            let at = middle(p);
+            format!("not found: {} at ({:.1}, {:.1}), should be {}", kind_name(p.kind), at[0], at[1], p.should)
+        });
+        let wrong = list.iter().enumerate().filter(|(i, _)| !owner.contains_key(i)).take(5).map(|(i, f)| {
+            format!("finding {} ({} at ({:.1}, {:.1})) matches no mistake", i + 1, kind_name(f.kind), f.x, f.y)
+        });
+        let head = format!("{hits} of {} mistakes found with {} findings", faults.len(), list.len());
+        std::iter::once(head).chain(missed).chain(wrong).collect()
     } else {
         Vec::new()
     };
     Verdict::new(recall * precision, notes)
 }
 
+fn middle(p: &Planted) -> Pt {
+    [(p.area[0] + p.area[2]) / 2.0, (p.area[1] + p.area[3]) / 2.0]
+}
+
+fn kind_name(kind: Fault) -> &'static str {
+    match kind {
+        Fault::WrongValue => "wrong-value",
+        Fault::MissingDim => "missing-dim",
+        Fault::WrongFit => "wrong-fit",
+        Fault::WrongTitleField => "wrong-title-field",
+        Fault::MissingView => "missing-view",
+    }
+}
+
 pub fn answer(faults: &[Planted]) -> Vec<Finding> {
     faults
         .iter()
         .map(|p| {
-            let at = p.spots.first().copied().unwrap_or([(p.area[0] + p.area[2]) / 2.0, (p.area[1] + p.area[3]) / 2.0]);
+            let at = p.spots.first().map_or_else(|| middle(p), |s| s.a);
             Finding { kind: p.kind, x: at[0], y: at[1], should: p.should.clone().into() }
         })
         .collect()

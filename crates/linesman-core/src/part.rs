@@ -98,6 +98,7 @@ pub struct DimPlan {
     pub deviations: bool,
     pub times: usize,
     pub measure: Measure,
+    pub also: Vec<Measure>,
 }
 
 #[derive(Clone, Debug)]

@@ -55,18 +55,31 @@ pub fn share_near(points: &[[f64; 2]], lines: &Lines, tol: f64) -> f64 {
     hit as f64 / points.len() as f64
 }
 
-pub fn curve_mismatch(drawn: &[Seg2D], wanted: &[Seg2D], tol: f64) -> f64 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Off {
+    pub share: f64,
+    pub at: Option<[f64; 2]>,
+}
+
+fn off(points: &[[f64; 2]], lines: &Lines, tol: f64) -> Off {
+    let away = |p: &&[f64; 2]| !lines.near(**p, tol);
+    let at = points.iter().filter(away).min_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    Off { share: 1.0 - share_near(points, lines, tol), at: at.copied() }
+}
+
+pub fn curve_mismatch(drawn: &[Seg2D], wanted: &[Seg2D], tol: f64) -> [Off; 2] {
     let (drawn_len, wanted_len) = (length(drawn.iter()), length(wanted.iter()));
     if drawn_len <= 1e-9 && wanted_len <= 1e-9 {
-        return 0.0;
+        return [Off { share: 0.0, at: None }; 2];
     }
     if drawn_len <= 1e-9 || wanted_len <= 1e-9 || drawn_len > MAX_REDRAW * wanted_len {
-        return 1.0;
+        return [Off { share: 1.0, at: None }; 2];
     }
     let step = tol.max(wanted_len / MAX_SAMPLES);
-    let missed = 1.0 - share_near(&samples(wanted.iter(), step), &Lines::new(drawn.iter()), tol);
-    let extra = 1.0 - share_near(&samples(drawn.iter(), step), &Lines::new(wanted.iter()), tol);
-    missed.max(extra)
+    [
+        off(&samples(wanted.iter(), step), &Lines::new(drawn.iter()), tol),
+        off(&samples(drawn.iter(), step), &Lines::new(wanted.iter()), tol),
+    ]
 }
 
 #[derive(Clone, Debug)]

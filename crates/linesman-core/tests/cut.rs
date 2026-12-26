@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Folder, broken, grid, huge, one_spot, scribble};
+use common::{Folder, HIDDEN_WAYS, SEEN_WAYS, broken, grid, huge, look, one_spot, scribble};
 use linesman_core::cut::{Cut, cut_model, gen_cut, grade_cut, section_dxf, sources};
 use linesman_core::envelope::emit_envelope_step;
 use linesman_core::limits::Limits;
@@ -119,4 +119,15 @@ fn every_real_part_gives_a_task_that_its_own_answer_solves() {
         made += 1;
     }
     assert!(made > 0);
+}
+
+#[test]
+fn lines_that_do_not_print_score_zero() {
+    let good = section_dxf(&truth());
+    for way in HIDDEN_WAYS {
+        assert_eq!(score(way, &look(&good, &["SECTION"], way)), 0.0, "{way}");
+    }
+    for way in SEEN_WAYS {
+        assert_eq!(score(way, &look(&good, &["SECTION"], way)), 1.0, "{way}");
+    }
 }
