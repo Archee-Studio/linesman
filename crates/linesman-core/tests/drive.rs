@@ -5,7 +5,8 @@ mod common;
 use std::path::Path;
 
 use common::{
-    COVERED_WAYS, Folder, HIDDEN_WAYS, OPEN_WAYS, SEEN_WAYS, broken, cover, grid, huge, look, one_spot, scribble,
+    COVERED_WAYS, Folder, HALF_MISPLACED_WAYS, HIDDEN_WAYS, MIRRORED_WAYS, MISPLACED_WAYS, OPEN_WAYS, SEEN_WAYS,
+    broken, cover, grid, huge, look, mirrored, one_spot, scribble,
 };
 use linesman_core::drive::{Drive, DriveNode, DriveScale, ModuleKind, gen_drive};
 use linesman_core::drive_grade::{DriveSpec, drive_spec, grade_drive, write_drive_answer};
@@ -198,12 +199,17 @@ fn lines_that_do_not_print_score_zero() {
         }
     };
     let hidden = HIDDEN_WAYS.map(|w| (look as Edit, w)).into_iter().chain(COVERED_WAYS.map(|w| (cover as Edit, w)));
+    let hidden = hidden.chain(MISPLACED_WAYS.map(|w| (mirrored as Edit, w)));
+    for way in HALF_MISPLACED_WAYS {
+        assert!(case(&format!("{way}, sheets"), DriveScale::Small, edit(mirrored, way, false)) < 0.5, "{way}");
+    }
     for (hide, way) in hidden {
         assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, edit(hide, way, false)), 0.0, "{way}");
         let ga = case(&format!("{way}, arrangement"), DriveScale::Small, edit(hide, way, true));
         assert!((0.899..0.901).contains(&ga), "{way} {ga}");
     }
     let seen = SEEN_WAYS.map(|w| (look as Edit, w)).into_iter().chain(OPEN_WAYS.map(|w| (cover as Edit, w)));
+    let seen = seen.chain(MIRRORED_WAYS.map(|w| (mirrored as Edit, w)));
     for (hide, way) in seen {
         assert_eq!(case(&format!("{way}, sheets"), DriveScale::Small, edit(hide, way, false)), 1.0, "{way}");
         assert_eq!(case(&format!("{way}, arrangement"), DriveScale::Small, edit(hide, way, true)), 1.0, "{way}");

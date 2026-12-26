@@ -422,8 +422,13 @@ fn space(all: &mut Pairs) -> String {
 }
 
 fn clipped(all: &mut Pairs, layers: &[&str], b: [f64; 4], on: &str, deep: bool) {
+    clipped_on(all, layers, b, (on, false), deep);
+}
+
+fn clipped_on(all: &mut Pairs, layers: &[&str], b: [f64; 4], (on, down): (&str, bool), deep: bool) {
     let link = [("102", "{ACAD_XDICTIONARY"), ("360", "AAAC1"), ("102", "}")];
-    block(all, layers, &[], &link, deep);
+    let insert = [&link[..], if down { &DOWN } else { &[] }].concat();
+    block(all, layers, &[], &insert, deep);
     let one = list(&[("40", "1"), ("40", "0"), ("40", "0"), ("40", "0"), ("40", "0"), ("40", "1"), ("40", "0")]);
     let two = list(&[("40", "0"), ("40", "0"), ("40", "0"), ("40", "1"), ("40", "0")]);
     let dictionary = |own: &str, name: &str, next: &str| {
@@ -437,9 +442,12 @@ fn clipped(all: &mut Pairs, layers: &[&str], b: [f64; 4], on: &str, deep: bool) 
     r.extend(at(["10", "20"], [b[2], b[3]]));
     r.extend(list(&[("210", "0"), ("220", "0"), ("230", "1"), ("11", "0"), ("21", "0"), ("31", "0")]));
     r.extend(list(&[("71", on), ("72", "0"), ("73", "0")]));
-    for part in [&one, &two, &one, &two] {
-        r.extend(part.clone());
+    let mut inverse = [one.clone(), two.clone()].concat();
+    if down {
+        inverse[0].1 = "-1".into();
+        inverse[10].1 = "-1".into();
     }
+    r.extend([inverse, one, two].concat());
     object(all, r);
 }
 
@@ -546,6 +554,195 @@ pub fn cover(text: &str, layers: &[&str], way: &str) -> String {
         "block clipped where nothing is" => clipped(all, layers, WIDE, "1", false),
         "block with its clip switched off" => {
             clipped(all, layers, [-45000.0, -45000.0, -44000.0, -44000.0], "0", false)
+        }
+        other => panic!("{other}"),
+    }
+    p.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect()
+}
+
+pub const MIRRORED_WAYS: [&str; 8] = [
+    "stored mirrored",
+    "lines as mirrored polylines",
+    "lines as mirrored old polylines",
+    "block mirrored by its plane",
+    "block mirrored by its scale",
+    "block mirrored by its plane, stored mirrored inside",
+    "block mirrored by its plane with a clip that hides nothing",
+    "white fill that a mirror puts beside",
+];
+
+pub const HALF_MISPLACED_WAYS: [&str; 2] =
+    ["polylines marked mirrored, points left alone", "old polylines marked mirrored, points left alone"];
+
+pub const MISPLACED_WAYS: [&str; 4] = [
+    "block marked mirrored, lines left alone",
+    "block mirrored by its plane and clipped away",
+    "white fill that a mirror puts over",
+    "white solid that a mirror puts over",
+];
+
+const DOWN: [(&str, &str); 3] = [("210", "0"), ("220", "0"), ("230", "-1")];
+
+fn negated(v: &str) -> String {
+    (-v.trim().parse::<f64>().unwrap()).to_string()
+}
+
+fn mirror(r: &mut Pairs, down: bool) {
+    let kind = r[0].1.clone();
+    let codes: &[&str] = match kind.as_str() {
+        "LINE" if down => return,
+        "LINE" | "TEXT" => &["10", "11"],
+        "CIRCLE" | "ARC" | "INSERT" => &["10"],
+        "LWPOLYLINE" | "VERTEX" | "HATCH" => &["10", "42"],
+        "SOLID" => &["10", "11", "12", "13"],
+        "DIMENSION" if down => &["11"],
+        other => panic!("{other}"),
+    };
+    r.iter_mut().filter(|p| codes.contains(&p.0.as_str())).for_each(|p| p.1 = negated(&p.1));
+    let turn = |v: &str| (180.0 - v.trim().parse::<f64>().unwrap()).to_string();
+    let angle = |r: &Pairs, c: &str| r.iter().position(|p| p.0 == c);
+    if let (Some(i), Some(j)) = (angle(r, "50"), angle(r, "51")) {
+        (r[i].1, r[j].1) = (turn(&r[j].1), turn(&r[i].1));
+    } else if let Some(i) = angle(r, "50") {
+        r[i].1 = turn(&r[i].1);
+    }
+    if down {
+        mark(r);
+    }
+}
+
+fn mark(r: &mut Pairs) {
+    let old = r.iter().position(|p| p.0 == "210").filter(|_| r[0].1 == "HATCH");
+    if let Some(i) = old {
+        r.splice(i..i + 3, list(&DOWN));
+    } else {
+        r.extend(list(&DOWN));
+    }
+}
+
+fn each(all: &mut Pairs, layers: &[&str], change: impl Fn(Pairs) -> Pairs) {
+    let (start, end) = section(all, "ENTITIES").unwrap();
+    let mine = |r: &Pairs| layers.iter().any(|l| r.contains(&("8".into(), (*l).into())));
+    let rows = records(&all[start..end]);
+    let rows = rows.into_iter().flat_map(|r| if mine(&r) { change(r) } else { r }).collect::<Pairs>();
+    all.splice(start..end, rows);
+}
+
+fn value(r: &Pairs, code: &str) -> f64 {
+    r.iter().find(|p| p.0 == code).map_or(0.0, |p| p.1.trim().parse().unwrap())
+}
+
+fn common(r: &Pairs, kind: &str) -> Pairs {
+    let keep = ["8", "6", "62", "370", "420"];
+    let mut out = list(&[("0", kind)]);
+    out.extend(r.iter().filter(|p| keep.contains(&p.0.as_str())).cloned());
+    out
+}
+
+fn polyline(r: &Pairs, points: &[[f64; 3]], closed: &str) -> Pairs {
+    let mut out = common(r, "LWPOLYLINE");
+    out.extend(list(&[("100", "AcDbPolyline"), ("90", &points.len().to_string()), ("70", closed)]));
+    for [x, y, bulge] in points {
+        out.extend(at(["10", "20"], [*x, *y]));
+        out.extend(list(&[("42", &bulge.to_string())]));
+    }
+    out
+}
+
+fn old_polyline(r: &Pairs, points: &[[f64; 3]], down: bool) -> Pairs {
+    let mut out = common(r, "POLYLINE");
+    out.extend(list(&[("66", "1"), ("10", "0"), ("20", "0"), ("30", "0"), ("70", "0")]));
+    if down {
+        out.extend(list(&DOWN));
+    }
+    for [x, y, _] in points {
+        out.extend(common(r, "VERTEX"));
+        out.extend(at(["10", "20"], [*x, *y]));
+    }
+    out.extend(common(r, "SEQEND"));
+    out
+}
+
+fn ends(r: &Pairs) -> [[f64; 3]; 2] {
+    [[value(r, "10"), value(r, "20"), 0.0], [value(r, "11"), value(r, "21"), 0.0]]
+}
+
+fn flipped(points: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
+    points.map(|[x, y, bulge]| [-x, y, -bulge])
+}
+
+fn placed(all: &mut Pairs, layers: &[&str], insert: &[(&str, &str)], inside: impl Fn(&mut Pairs)) {
+    each(all, layers, |mut r| {
+        inside(&mut r);
+        r
+    });
+    block(all, layers, &[], insert, false);
+}
+
+pub fn mirrored(text: &str, layers: &[&str], way: &str) -> String {
+    let mut p = pairs(text);
+    let all = &mut p;
+    let white = [("420", WHITE)];
+    let only =
+        |kind: &'static str, make: fn(&Pairs) -> Pairs| move |r: Pairs| if r[0].1 == kind { make(&r) } else { r };
+    let marked = |mut r: Pairs| {
+        mark(&mut r);
+        r
+    };
+    match way {
+        "stored mirrored" => each(all, layers, |mut r| {
+            mirror(&mut r, true);
+            r
+        }),
+        "lines as mirrored polylines" => {
+            each(
+                all,
+                layers,
+                only("LINE", |r| {
+                    let mut out = polyline(r, &flipped(ends(r)), "0");
+                    mark(&mut out);
+                    out
+                }),
+            );
+        }
+        "lines as mirrored old polylines" => {
+            each(all, layers, only("LINE", |r| old_polyline(r, &flipped(ends(r)), true)));
+        }
+        "polylines marked mirrored, points left alone" => {
+            each(all, layers, |r| if r[0].1 == "LINE" { marked(polyline(&r, &ends(&r), "0")) } else { r });
+        }
+        "old polylines marked mirrored, points left alone" => {
+            each(all, layers, only("LINE", |r| old_polyline(r, &ends(r), true)));
+        }
+        "block mirrored by its plane" => placed(all, layers, &DOWN, |r| mirror(r, false)),
+        "block mirrored by its scale" => placed(all, layers, &[("41", "-1")], |r| mirror(r, false)),
+        "block mirrored by its plane, stored mirrored inside" => placed(all, layers, &DOWN, |r| {
+            mirror(r, false);
+            mirror(r, true);
+        }),
+        "block marked mirrored, lines left alone" => placed(all, layers, &DOWN, |_| {}),
+        "block mirrored by its plane with a clip that hides nothing" => {
+            each(all, layers, |mut r| {
+                mirror(&mut r, false);
+                r
+            });
+            clipped_on(all, layers, [-5000.0, WIDE[1], WIDE[2], WIDE[3]], ("1", true), false);
+        }
+        "block mirrored by its plane and clipped away" => {
+            each(all, layers, |mut r| {
+                mirror(&mut r, false);
+                r
+            });
+            clipped_on(all, layers, [WIDE[0], WIDE[1], -5000.0, WIDE[3]], ("1", true), false);
+        }
+        "white fill that a mirror puts beside" => {
+            put(all, false, marked(fill([5000.0, WIDE[1], WIDE[2], WIDE[3]], &white, None, "AAAA3")));
+        }
+        "white fill that a mirror puts over" => {
+            put(all, false, marked(fill([WIDE[0], WIDE[1], 5000.0, WIDE[3]], &white, None, "AAAA3")));
+        }
+        "white solid that a mirror puts over" => {
+            put(all, false, marked(solid([WIDE[0], WIDE[1], 5000.0, WIDE[3]], &white)));
         }
         other => panic!("{other}"),
     }

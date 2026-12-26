@@ -11,7 +11,7 @@ use acadrust::entities::{
     BoundaryEdge, Dimension, EntityCommon, EntityType, HatchStyleType, TextHorizontalAlignment, TextVerticalAlignment,
 };
 use acadrust::objects::{ObjectType, SortEntitiesTable};
-use acadrust::types::{Color, Handle, Transparency};
+use acadrust::types::{Color, Handle, Transparency, Vector3};
 use acadrust::{CadDocument, DwgReader, DxfReader};
 use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};
@@ -156,74 +156,104 @@ pub struct Round {
     pub linetype: LinetypeClass,
 }
 
+type Spot = [f64; 3];
+
 #[derive(Clone, Copy, Debug)]
-struct Affine2D {
-    m: [[f64; 2]; 2],
-    t: [f64; 2],
+struct Affine {
+    m: [Spot; 3],
+    t: Spot,
 }
 
-impl Affine2D {
+fn cross(a: Spot, b: Spot) -> Spot {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(v: Spot) -> Option<Spot> {
+    let long = v[0].hypot(v[1]).hypot(v[2]);
+    (long.is_finite() && long > 1e-12).then(|| v.map(|c| c / long))
+}
+
+fn spot(v: &Vector3) -> Spot {
+    [v.x, v.y, v.z]
+}
+
+impl Affine {
     fn identity() -> Self {
-        Self { m: [[1.0, 0.0], [0.0, 1.0]], t: [0.0, 0.0] }
+        Self::axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3])
     }
 
-    fn from_insert(
-        insert_pt: [f64; 2],
-        base_pt: [f64; 2],
-        scale: [f64; 2],
-        rotation_rad: f64,
-        grid_offset: [f64; 2],
-    ) -> Self {
-        let c = rotation_rad.cos();
-        let s = rotation_rad.sin();
-        let sx = scale[0];
-        let sy = scale[1];
-        let m00 = c * sx;
-        let m01 = -s * sy;
-        let m10 = s * sx;
-        let m11 = c * sy;
-        let gx = c * grid_offset[0] - s * grid_offset[1];
-        let gy = s * grid_offset[0] + c * grid_offset[1];
-        let tx = insert_pt[0] + gx - (m00 * base_pt[0] + m01 * base_pt[1]);
-        let ty = insert_pt[1] + gy - (m10 * base_pt[0] + m11 * base_pt[1]);
-        Self { m: [[m00, m01], [m10, m11]], t: [tx, ty] }
+    fn axes(x: Spot, y: Spot, z: Spot, t: Spot) -> Self {
+        Self { m: [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]], t }
+    }
+
+    fn plane(x: Spot, normal: Spot, t: Spot) -> Option<Self> {
+        let n = unit(normal)?;
+        let y = unit(cross(n, x))?;
+        Some(Self::axes(cross(y, n), y, n, t))
+    }
+
+    fn object(normal: &Vector3, elevation: f64) -> Self {
+        let n = unit(spot(normal)).unwrap_or([0.0, 0.0, 1.0]);
+        let near = n[0].abs() < ARBITRARY && n[1].abs() < ARBITRARY;
+        let x = cross(if near { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }, n);
+        Self::plane(x, n, n.map(|c| c * elevation)).unwrap_or_else(Self::identity)
+    }
+
+    fn from_insert(at: Spot, base: Spot, scale: Spot, angle: f64, grid: [f64; 2]) -> Self {
+        let (s, c) = angle.sin_cos();
+        let turn = Self::axes([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], at);
+        let grow =
+            Self::axes([scale[0], 0.0, 0.0], [0.0, scale[1], 0.0], [0.0, 0.0, scale[2]], [grid[0], grid[1], 0.0]);
+        let home = Self { t: base.map(|v| -v), ..Self::identity() };
+        turn.compose(&grow).compose(&home)
+    }
+
+    fn turned(&self, at: [f64; 2], angle: f64) -> Self {
+        self.compose(&Self::from_insert([at[0], at[1], 0.0], [0.0; 3], [1.0; 3], angle, [0.0; 2]))
     }
 
     fn compose(&self, child: &Self) -> Self {
-        let a = self.m;
-        let b = child.m;
-        Self {
-            m: [
-                [a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1]],
-                [a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1]],
-            ],
-            t: [
-                a[0][0] * child.t[0] + a[0][1] * child.t[1] + self.t[0],
-                a[1][0] * child.t[0] + a[1][1] * child.t[1] + self.t[1],
-            ],
-        }
+        let m = self.m.map(|r| [0, 1, 2].map(|j| r[0] * child.m[0][j] + r[1] * child.m[1][j] + r[2] * child.m[2][j]));
+        let t = [0, 1, 2].map(|i| {
+            let r = self.m[i];
+            r[0] * child.t[0] + r[1] * child.t[1] + r[2] * child.t[2] + self.t[i]
+        });
+        Self { m, t }
+    }
+
+    fn put(&self, p: Spot) -> [f64; 2] {
+        [0, 1].map(|i| self.m[i][0] * p[0] + self.m[i][1] * p[1] + self.m[i][2] * p[2] + self.t[i])
     }
 
     fn apply(&self, p: [f64; 2]) -> [f64; 2] {
-        [self.m[0][0] * p[0] + self.m[0][1] * p[1] + self.t[0], self.m[1][0] * p[0] + self.m[1][1] * p[1] + self.t[1]]
+        self.put([p[0], p[1], 0.0])
     }
 
     fn linear_scale(&self) -> f64 {
-        let sx = (self.m[0][0] * self.m[0][0] + self.m[1][0] * self.m[1][0]).sqrt();
-        let sy = (self.m[0][1] * self.m[0][1] + self.m[1][1] * self.m[1][1]).sqrt();
-        0.5 * (sx + sy)
+        0.5 * (self.m[0][0].hypot(self.m[1][0]) + self.m[0][1].hypot(self.m[1][1]))
     }
 
     fn is_finite(&self) -> bool {
-        self.m[0][0].is_finite()
-            && self.m[0][1].is_finite()
-            && self.m[1][0].is_finite()
-            && self.m[1][1].is_finite()
-            && self.t[0].is_finite()
-            && self.t[1].is_finite()
+        self.m.iter().flatten().chain(&self.t).all(|v| v.is_finite())
     }
 }
 
+fn own_plane(entity: &EntityType) -> Option<Affine> {
+    let (normal, elevation) = match entity {
+        EntityType::Arc(e) => (&e.normal, e.center.z),
+        EntityType::Circle(e) => (&e.normal, e.center.z),
+        EntityType::LwPolyline(e) => (&e.normal, e.elevation),
+        EntityType::Polyline2D(e) => (&e.normal, e.elevation),
+        EntityType::Solid(e) => (&e.normal, e.first_corner.z),
+        EntityType::Hatch(e) => (&e.normal, e.elevation),
+        EntityType::Text(e) => (&e.normal, e.insertion_point.z),
+        EntityType::Underlay(e) => (&e.normal, e.insertion_point.z),
+        _ => return None,
+    };
+    Some(Affine::object(normal, elevation))
+}
+
+const ARBITRARY: f64 = 1.0 / 64.0;
 const LEAST_INK: f64 = 0.15;
 const OPAQUE: f64 = 0.5;
 const THIN: f64 = 0.25;
@@ -423,7 +453,7 @@ impl<'a> LiftCtx<'a> {
         self.clips.iter().all(|c| point_in_polygon(p, c))
     }
 
-    fn stroke(&mut self, points: &[[f64; 3]], widths: &[[f64; 2]], closed: bool, xf: &Affine2D, look: &Look) {
+    fn stroke(&mut self, points: &[[f64; 3]], widths: &[[f64; 2]], closed: bool, xf: &Affine, look: &Look) {
         let n = points.len();
         if n < 2 {
             return;
@@ -453,6 +483,18 @@ impl<'a> LiftCtx<'a> {
         }
     }
 
+    fn circle(&mut self, c: [f64; 2], r: f64, xf: &Affine, look: &Look) {
+        if !r.is_finite() || r <= 1e-6 {
+            return;
+        }
+        self.rounds.push(Round { c: xf.apply(c), r: r * xf.linear_scale(), full: true, linetype: look.linetype });
+        let mut tmp = Vec::new();
+        flatten_arc(c, r, 0.0, std::f64::consts::TAU, &look.layer, look.linetype, &mut tmp);
+        for s in tmp {
+            self.push_seg(xf.apply(s.a), xf.apply(s.b), &s.layer, s.linetype);
+        }
+    }
+
     fn sorted(&self, block: Handle, handles: Vec<Handle>) -> Vec<Handle> {
         let mut out = handles;
         if let Some(table) = self.order.get(&block).filter(|t| !t.is_empty()) {
@@ -461,7 +503,7 @@ impl<'a> LiftCtx<'a> {
         out
     }
 
-    fn filter(&self, common: &EntityCommon, xf: &Affine2D) -> Option<Loop> {
+    fn filter(&self, common: &EntityCommon, xf: &Affine) -> Option<Loop> {
         let inside = |h: Handle, key: &str| match self.doc.objects.get(&h)? {
             ObjectType::Dictionary(d) => d.entries.iter().find(|e| e.0.eq_ignore_ascii_case(key)).map(|e| e.1),
             _ => None,
@@ -469,16 +511,16 @@ impl<'a> LiftCtx<'a> {
         let h = inside(inside(common.xdictionary_handle?, "ACAD_FILTER")?, "SPATIAL")?;
         let ObjectType::SpatialFilter(f) = self.doc.objects.get(&h)? else { return None };
         let m = f.inverse_block_transform.m;
-        let back = |p: [f64; 2]| [m[0][0] * p[0] + m[0][1] * p[1] + m[0][3], m[1][0] * p[0] + m[1][1] * p[1] + m[1][3]];
+        let back = |p: [f64; 2]| [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][3]);
         let mut path: Loop = f.boundary_points.iter().map(|p| [p.x, p.y]).collect();
         if let [a, b] = path[..] {
             path = vec![a, [b[0], a[1]], b, [a[0], b[1]]];
         }
-        let path: Loop = path.into_iter().map(|p| xf.apply(back(p))).collect();
+        let path: Loop = path.into_iter().map(|p| xf.put(back(p))).collect();
         (f.display_enabled && !path.is_empty()).then_some(path)
     }
 
-    fn under(&mut self, name: &str, xf: &Affine2D, look: &Look, depth: usize) -> Result<()> {
+    fn under(&mut self, name: &str, xf: &Affine, look: &Look, depth: usize) -> Result<()> {
         let up = name.trim().to_ascii_uppercase();
         let Some(br) = self.lookup_block(name).filter(|_| !up.is_empty()) else { return Ok(()) };
         if depth >= self.limits.max_insert_depth || self.visiting_blocks.contains(&up) {
@@ -504,11 +546,11 @@ impl<'a> LiftCtx<'a> {
         result
     }
 
-    fn picture(&mut self, frame: [[f64; 2]; 3], size: [f64; 2], path: &[[f64; 2]], inverted: bool, xf: &Affine2D) {
+    fn picture(&mut self, frame: [Spot; 3], size: [f64; 2], path: &[[f64; 2]], inverted: bool, xf: &Affine) {
         let [o, u, v] = frame;
         let at = |p: [f64; 2]| {
             let (s, t) = (p[0] + 0.5, size[1] - p[1] - 0.5);
-            xf.apply([o[0] + s * u[0] + t * v[0], o[1] + s * u[1] + t * v[1]])
+            xf.put([0, 1, 2].map(|i| o[i] + s * u[i] + t * v[i]))
         };
         let square = |a: [f64; 2], b: [f64; 2]| vec![at(a), at([b[0], a[1]]), at(b), at([a[0], b[1]])];
         let whole = square([-0.5, -0.5], [size[0] - 0.5, size[1] - 0.5]);
@@ -521,14 +563,13 @@ impl<'a> LiftCtx<'a> {
         self.cover(if inverted { vec![whole, shown] } else { vec![shown] }, true, false, over);
     }
 
-    fn cover_of(&mut self, entity: &EntityType, xf: &Affine2D, look: &Look) -> Result<()> {
+    fn cover_of(&mut self, entity: &EntityType, xf: &Affine, look: &Look) -> Result<()> {
         let over = self.drawn();
-        let flat = |v: &acadrust::types::Vector3| [v.x, v.y];
         let inked = look.visible();
         match entity {
             EntityType::Solid(q) => {
-                let [a, b, c, d] =
-                    [&q.first_corner, &q.second_corner, &q.fourth_corner, &q.third_corner].map(|p| xf.apply(flat(p)));
+                let [a, b, c, d] = [&q.first_corner, &q.second_corner, &q.fourth_corner, &q.third_corner]
+                    .map(|p| xf.apply([p.x, p.y]));
                 self.cover(vec![vec![a, b, c, d]], false, inked, over);
             }
             EntityType::Hatch(h) => {
@@ -544,18 +585,18 @@ impl<'a> LiftCtx<'a> {
             }
             EntityType::Wipeout(w) => {
                 let path: Vec<[f64; 2]> = w.clip_boundary_vertices.iter().map(|p| [p.x, p.y]).collect();
-                let frame = [flat(&w.insertion_point), flat(&w.u_vector), flat(&w.v_vector)];
+                let frame = [spot(&w.insertion_point), spot(&w.u_vector), spot(&w.v_vector)];
                 let path = if w.clipping_enabled { &path[..] } else { &[] };
                 self.picture(frame, [w.size.x, w.size.y], path, w.clip_mode == WipeoutClipMode::Inside, xf);
             }
             EntityType::RasterImage(w) => {
                 let path: Vec<[f64; 2]> = w.clip_boundary.vertices.iter().map(|p| [p.x, p.y]).collect();
-                let frame = [flat(&w.insertion_point), flat(&w.u_vector), flat(&w.v_vector)];
+                let frame = [spot(&w.insertion_point), spot(&w.u_vector), spot(&w.v_vector)];
                 let path = if w.clipping_enabled { &path[..] } else { &[] };
                 self.picture(frame, [w.size.x, w.size.y], path, w.clip_boundary.clip_mode == ClipMode::Inside, xf);
             }
             EntityType::Ole2Frame(o) => {
-                self.boxed([flat(&o.upper_left_corner), flat(&o.lower_right_corner)].into_iter(), xf);
+                self.boxed([spot(&o.upper_left_corner), spot(&o.lower_right_corner)].into_iter(), xf);
             }
             EntityType::Underlay(u) => {
                 let (s, c) = u.rotation.sin_cos();
@@ -570,46 +611,40 @@ impl<'a> LiftCtx<'a> {
                 self.cover(vec![path.into_iter().map(at).collect()], false, false, over);
             }
             EntityType::MText(m) if m.background_fill_flags & 3 != 0 => {
-                let at = xf.apply(flat(&m.insertion_point));
-                self.cover(vec![mask(m, at, xf)], false, false, over);
+                self.cover(vec![mask(m, xf)], false, false, over);
             }
             EntityType::MultiLeader(m) if m.context.background_mask_fill_on || m.context.background_fill_enabled => {
                 let c = &m.context;
-                let at = xf.apply(flat(&c.text_location));
+                let at = xf.put(spot(&c.text_location));
                 let (w, h) = (c.text_width.max(c.text_height), c.text_boundary_height.max(c.text_height));
                 let (w, h) = (w * xf.linear_scale(), h * xf.linear_scale());
                 self.cover(vec![square([at[0], at[1] - h, at[0] + w, at[1]])], false, false, over);
             }
             _ if inked => {}
             EntityType::Ellipse(e) => {
-                let (r, c) = (flat(&e.major_axis), flat(&e.center));
-                let r = r[0].hypot(r[1]);
-                self.cover(
-                    vec![square([c[0] - r, c[1] - r, c[0] + r, c[1] + r]).into_iter().map(|p| xf.apply(p)).collect()],
-                    false,
-                    false,
-                    over,
-                );
+                let (r, c) = (e.major_axis.length(), spot(&e.center));
+                let corners = square([c[0] - r, c[1] - r, c[0] + r, c[1] + r]);
+                self.cover(vec![corners.into_iter().map(|p| xf.put([p[0], p[1], c[2]])).collect()], false, false, over);
             }
-            EntityType::Spline(e) => self.boxed(e.control_points.iter().chain(&e.fit_points).map(flat), xf),
-            EntityType::Leader(e) => self.boxed(e.vertices.iter().map(flat), xf),
-            EntityType::Polyline(e) => self.boxed(e.vertices.iter().map(|v| flat(&v.location)), xf),
+            EntityType::Spline(e) => self.boxed(e.control_points.iter().chain(&e.fit_points).map(spot), xf),
+            EntityType::Leader(e) => self.boxed(e.vertices.iter().map(spot), xf),
+            EntityType::Polyline(e) => self.boxed(e.vertices.iter().map(|v| spot(&v.location)), xf),
             EntityType::MLine(e) => {
                 if let Some((lo, hi)) = e.bounding_box() {
-                    self.boxed([flat(&lo), flat(&hi)].into_iter(), xf);
+                    self.boxed([spot(&lo), spot(&hi)].into_iter(), xf);
                 }
             }
-            EntityType::Ray(e) => self.beam(flat(&e.base_point), flat(&e.direction), 0.0, xf, look),
-            EntityType::XLine(e) => self.beam(flat(&e.base_point), flat(&e.direction), -FAR, xf, look),
+            EntityType::Ray(e) => self.beam(spot(&e.base_point), spot(&e.direction), 0.0, xf, look),
+            EntityType::XLine(e) => self.beam(spot(&e.base_point), spot(&e.direction), -FAR, xf, look),
             _ => {}
         }
         Ok(())
     }
 
-    fn boxed(&mut self, points: impl Iterator<Item = [f64; 2]>, xf: &Affine2D) {
+    fn boxed(&mut self, points: impl Iterator<Item = Spot>, xf: &Affine) {
         let start = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         let b = points
-            .map(|p| xf.apply(p))
+            .map(|p| xf.put(p))
             .fold(start, |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
         let over = self.drawn();
         if b.iter().all(|v| v.is_finite()) {
@@ -617,9 +652,9 @@ impl<'a> LiftCtx<'a> {
         }
     }
 
-    fn beam(&mut self, p: [f64; 2], d: [f64; 2], from: f64, xf: &Affine2D, look: &Look) {
-        let k = 1.0 / d[0].hypot(d[1]).max(1e-12);
-        let at = |t: f64| xf.apply([p[0] + t * k * d[0], p[1] + t * k * d[1]]);
+    fn beam(&mut self, p: Spot, d: Spot, from: f64, xf: &Affine, look: &Look) {
+        let d = unit(d).unwrap_or([0.0; 3]);
+        let at = |t: f64| xf.put([0, 1, 2].map(|i| p[i] + t * d[i]));
         self.push_seg(at(from), at(FAR), &look.layer, look.linetype);
     }
 
@@ -633,7 +668,7 @@ impl<'a> LiftCtx<'a> {
     fn lift_entity(
         &mut self,
         entity: &EntityType,
-        xf: &Affine2D,
+        xf: &Affine,
         parent: &Look,
         depth: usize,
         allow_viewports: bool,
@@ -644,6 +679,8 @@ impl<'a> LiftCtx<'a> {
         if look.frozen {
             return Ok(());
         }
+        let own = own_plane(entity).map(|plane| xf.compose(&plane));
+        let xf = own.as_ref().unwrap_or(xf);
         if !matches!(entity, EntityType::Insert(_)) {
             let pen = (look.weight / 2.0).max(THIN / 2.0);
             if look.opaque() {
@@ -659,7 +696,7 @@ impl<'a> LiftCtx<'a> {
         self.draw(entity, xf, &look, depth, allow_viewports)
     }
 
-    fn unseen(&mut self, entity: &EntityType, xf: &Affine2D, look: &Look, depth: usize, pen: f64) -> Result<()> {
+    fn unseen(&mut self, entity: &EntityType, xf: &Affine, look: &Look, depth: usize, pen: f64) -> Result<()> {
         match entity {
             EntityType::Line(_)
             | EntityType::LwPolyline(_)
@@ -682,7 +719,7 @@ impl<'a> LiftCtx<'a> {
     fn draw(
         &mut self,
         entity: &EntityType,
-        xf: &Affine2D,
+        xf: &Affine,
         look: &Look,
         depth: usize,
         allow_viewports: bool,
@@ -693,8 +730,8 @@ impl<'a> LiftCtx<'a> {
 
         match entity {
             EntityType::Line(l) => {
-                let a = xf.apply([l.start.x, l.start.y]);
-                let b = xf.apply([l.end.x, l.end.y]);
+                let a = xf.put(spot(&l.start));
+                let b = xf.put(spot(&l.end));
                 self.push_seg(a, b, &layer_up, linetype);
             }
             EntityType::LwPolyline(pl) => {
@@ -711,31 +748,7 @@ impl<'a> LiftCtx<'a> {
                 let widths: Vec<_> = real.map(|v| [v.start_width.max(wide), v.end_width.max(wide)]).collect();
                 self.stroke(&points, &widths, pl.flags.is_closed(), xf, look);
             }
-            EntityType::Circle(c) => {
-                if c.radius.is_finite() && c.radius > 1e-6 {
-                    self.rounds.push(Round {
-                        c: xf.apply([c.center.x, c.center.y]),
-                        r: c.radius * xf.linear_scale(),
-                        full: true,
-                        linetype,
-                    });
-                    let mut tmp = Vec::new();
-                    flatten_arc(
-                        [c.center.x, c.center.y],
-                        c.radius,
-                        0.0,
-                        std::f64::consts::TAU,
-                        &layer_up,
-                        linetype,
-                        &mut tmp,
-                    );
-                    for s in tmp {
-                        let a = xf.apply(s.a);
-                        let b = xf.apply(s.b);
-                        self.push_seg(a, b, &s.layer, s.linetype);
-                    }
-                }
-            }
+            EntityType::Circle(c) => self.circle([c.center.x, c.center.y], c.radius, xf, look),
             EntityType::Arc(a) => {
                 if a.radius.is_finite() && a.radius > 1e-6 {
                     self.rounds.push(Round {
@@ -774,7 +787,7 @@ impl<'a> LiftCtx<'a> {
                 let pt = xf.apply([raw_pt.x, raw_pt.y]);
                 if self.check_pt(pt) && self.unclipped(pt) {
                     self.texts.push(TextFact {
-                        area: text_area(&t.value, pt, t.height * xf.linear_scale(), t.rotation, !justified),
+                        area: text_area(&t.value, &xf.turned([raw_pt.x, raw_pt.y], t.rotation), t.height, !justified),
                         text: t.value.trim().to_string(),
                         anchor: pt,
                         height: t.height * xf.linear_scale(),
@@ -783,10 +796,10 @@ impl<'a> LiftCtx<'a> {
                 }
             }
             EntityType::MText(m) => {
-                let pt = xf.apply([m.insertion_point.x, m.insertion_point.y]);
+                let pt = xf.put(spot(&m.insertion_point));
                 if self.check_pt(pt) && self.unclipped(pt) && !white_words(&m.value) {
                     self.texts.push(TextFact {
-                        area: mtext_area(m, pt, m.height * xf.linear_scale()),
+                        area: mtext_area(m, xf),
                         text: m.value.trim().to_string(),
                         anchor: pt,
                         height: m.height * xf.linear_scale(),
@@ -798,21 +811,23 @@ impl<'a> LiftCtx<'a> {
                 self.lift_attrib(att, xf, look);
             }
             EntityType::Dimension(d) => {
-                let at = |v: &acadrust::types::Vector3| xf.apply([v.x, v.y]);
+                let at = |v: &Vector3| xf.put(spot(v));
+                let own = xf.compose(&Affine::object(&d.base().normal, 0.0));
                 let gap = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-                let Some((label, reach)) = self.dim_block(&d.base().block_name, look) else {
+                let Some((label, reach)) = self.dim_block(&d.base().block_name, xf, look) else {
                     return Ok(());
                 };
                 self.under(&d.base().block_name, xf, look, depth)?;
-                if !self.unclipped(at(&d.base().text_middle_point)) {
+                let text_at = own.put(spot(&d.base().text_middle_point));
+                if !self.unclipped(text_at) {
                     return Ok(());
                 }
                 let (kind, points, measured) = match &**d {
                     Dimension::Linear(x) => {
                         let (p, q) = (at(&x.first_point), at(&x.second_point));
                         let (s, c) = x.rotation.sin_cos();
-                        let o = xf.apply([0.0, 0.0]);
-                        let u = xf.apply([c, s]);
+                        let o = own.apply([0.0, 0.0]);
+                        let u = own.apply([c, s]);
                         let u = [u[0] - o[0], u[1] - o[1]];
                         let n = u[0].hypot(u[1]).max(1e-12);
                         let m = ((q[0] - p[0]) * u[0] + (q[1] - p[1]) * u[1]) / n;
@@ -837,7 +852,7 @@ impl<'a> LiftCtx<'a> {
                             &x.definition_point
                         };
                         let p = [&x.first_point, &x.second_point, &x.angle_vertex, end].map(at);
-                        let angle = angle_between(p, at(&x.dimension_arc));
+                        let angle = angle_between(p, own.put(spot(&x.dimension_arc)));
                         let stated = x.base.actual_measurement;
                         let other = 180.0 - angle;
                         let says = |v: f64| (stated - v).abs() < 0.1 || (stated.to_degrees() - v).abs() < 0.1;
@@ -869,7 +884,7 @@ impl<'a> LiftCtx<'a> {
                     dimlfac,
                     style_name: base.style_name.clone(),
                     points,
-                    text_at: at(&base.text_middle_point),
+                    text_at,
                     handle: format!("{:X}", common.handle.value()),
                     label,
                     reach,
@@ -908,13 +923,7 @@ impl<'a> LiftCtx<'a> {
                 }
             }
             EntityType::Table(t) => {
-                let xf = xf.compose(&Affine2D::from_insert(
-                    [t.insertion_point.x, t.insertion_point.y],
-                    [0.0; 2],
-                    [1.0; 2],
-                    0.0,
-                    [0.0; 2],
-                ));
+                let xf = xf.compose(&Affine::from_insert(spot(&t.insertion_point), [0.0; 3], [1.0; 3], 0.0, [0.0; 2]));
                 self.under(&t.block_name, &xf, look, depth)?;
             }
             EntityType::Insert(ins) => {
@@ -942,7 +951,8 @@ impl<'a> LiftCtx<'a> {
                 let Some(br) = self.lookup_block(&ins.block_name) else {
                     return Ok(());
                 };
-                let base_pt = [br.base_point.x, br.base_point.y];
+                let base_pt = spot(&br.base_point);
+                let own = xf.compose(&Affine::object(&ins.normal, 0.0));
                 let handles = self.sorted(br.handle, br.entity_handles.clone());
                 if handles.is_empty() {
                     return Ok(());
@@ -964,17 +974,17 @@ impl<'a> LiftCtx<'a> {
                 let result = (|| -> Result<()> {
                     for r in 0..rows {
                         for c in 0..cols {
-                            let child_xf = Affine2D::from_insert(
-                                [ins.insert_point.x, ins.insert_point.y],
+                            let child_xf = Affine::from_insert(
+                                spot(&ins.insert_point),
                                 base_pt,
-                                [ins.x_scale(), ins.y_scale()],
+                                [ins.x_scale(), ins.y_scale(), ins.z_scale()],
                                 ins.rotation,
                                 [c as f64 * ins.column_spacing, r as f64 * ins.row_spacing],
                             );
                             if !child_xf.is_finite() {
                                 continue;
                             }
-                            let combined = xf.compose(&child_xf);
+                            let combined = own.compose(&child_xf);
                             if !combined.is_finite() {
                                 continue;
                             }
@@ -1005,7 +1015,7 @@ impl<'a> LiftCtx<'a> {
         self.check_seg_budget()
     }
 
-    fn dim_block(&self, name: &str, parent: &Look) -> Option<(Option<TextFact>, Vec<[f64; 2]>)> {
+    fn dim_block(&self, name: &str, xf: &Affine, parent: &Look) -> Option<(Option<TextFact>, Vec<[f64; 2]>)> {
         let mut label = None;
         let mut reach = Vec::new();
         let (mut lines, mut words) = ([0, 0], [0, 0]);
@@ -1028,25 +1038,25 @@ impl<'a> LiftCtx<'a> {
                 continue;
             }
             match e {
-                EntityType::Line(l) => reach.extend([[l.start.x, l.start.y], [l.end.x, l.end.y]]),
+                EntityType::Line(l) => reach.extend([xf.put(spot(&l.start)), xf.put(spot(&l.end))]),
                 EntityType::MText(m) => {
-                    let at = [m.insertion_point.x, m.insertion_point.y];
                     label = Some(TextFact {
                         text: m.value.clone(),
-                        anchor: at,
-                        height: m.height,
+                        anchor: xf.put(spot(&m.insertion_point)),
+                        height: m.height * xf.linear_scale(),
                         layer: String::new(),
-                        area: mtext_area(m, at, m.height),
+                        area: mtext_area(m, xf),
                     });
                 }
                 EntityType::Text(t) => {
+                    let own = xf.compose(&Affine::object(&t.normal, t.insertion_point.z));
                     let at = [t.insertion_point.x, t.insertion_point.y];
                     label = Some(TextFact {
                         text: t.value.clone(),
-                        anchor: at,
-                        height: t.height,
+                        anchor: own.apply(at),
+                        height: t.height * own.linear_scale(),
                         layer: String::new(),
-                        area: text_area(&t.value, at, t.height, t.rotation, true),
+                        area: text_area(&t.value, &own.turned(at, t.rotation), t.height, true),
                     });
                 }
                 _ => {}
@@ -1059,27 +1069,28 @@ impl<'a> LiftCtx<'a> {
         (!hidden(lines) && !hidden(words)).then_some((label, reach))
     }
 
-    fn lift_attrib(&mut self, att: &acadrust::entities::AttributeEntity, xf: &Affine2D, parent: &Look) {
+    fn lift_attrib(&mut self, att: &acadrust::entities::AttributeEntity, xf: &Affine, parent: &Look) {
         let look = self.look(&att.common, parent);
         if att.flags.invisible || !look.visible() {
             return;
         }
         let layer_up = look.layer;
-        let (value, raw_pt, raw_height) = if let Some(mtext) = att.embedded_mtext.as_deref() {
-            (mtext.value.trim().to_string(), [mtext.insertion_point.x, mtext.insertion_point.y], mtext.height)
+        let own = xf.compose(&Affine::object(&att.normal, 0.0));
+        let (value, plane, raw_pt, raw_height) = if let Some(mtext) = att.embedded_mtext.as_deref() {
+            (mtext.value.trim().to_string(), xf, spot(&mtext.insertion_point), mtext.height)
         } else {
             let justified = !matches!(
                 (att.horizontal_alignment, att.vertical_alignment),
                 (HorizontalAlignment::Left, VerticalAlignment::Baseline)
             );
             let p = if justified { att.alignment_point } else { att.insertion_point };
-            (att.value.trim().to_string(), [p.x, p.y], att.height)
+            (att.value.trim().to_string(), &own, spot(&p), att.height)
         };
-        let anchor = xf.apply(raw_pt);
+        let anchor = plane.put(raw_pt);
         if !self.check_pt(anchor) || !self.unclipped(anchor) {
             return;
         }
-        let height = raw_height * xf.linear_scale();
+        let height = raw_height * plane.linear_scale();
         self.attributes.push(AttribFact {
             tag: att.tag.trim().to_string(),
             value: value.clone(),
@@ -1089,7 +1100,7 @@ impl<'a> LiftCtx<'a> {
         });
         if !value.is_empty() {
             self.texts.push(TextFact {
-                area: text_area(&att.value, anchor, height, 0.0, true),
+                area: text_area(&att.value, &Affine { t: [anchor[0], anchor[1], 0.0], ..*plane }, raw_height, true),
                 text: value,
                 anchor,
                 height,
@@ -1098,7 +1109,7 @@ impl<'a> LiftCtx<'a> {
         }
     }
 
-    fn hatch_loops(&mut self, h: &acadrust::entities::Hatch, xf: &Affine2D, layer_up: &str) -> Result<Vec<Loop>> {
+    fn hatch_loops(&mut self, h: &acadrust::entities::Hatch, xf: &Affine, layer_up: &str) -> Result<Vec<Loop>> {
         let mut loops: Vec<Vec<[f64; 2]>> = Vec::with_capacity(h.paths.len());
         for path in &h.paths {
             let mut poly: Vec<[f64; 2]> = Vec::new();
@@ -1228,7 +1239,7 @@ impl<'a> LiftCtx<'a> {
         Ok(loops)
     }
 
-    fn lift_hatch(&mut self, h: &acadrust::entities::Hatch, xf: &Affine2D, layer_up: &str) -> Result<()> {
+    fn lift_hatch(&mut self, h: &acadrust::entities::Hatch, xf: &Affine, layer_up: &str) -> Result<()> {
         let loops = self.hatch_loops(h, xf, layer_up)?;
         let seen = self.clips.is_empty() || loops.iter().flatten().any(|p| self.unclipped(*p));
         if !loops.is_empty() && seen {
@@ -1259,14 +1270,16 @@ fn angle_between([a, b, c, d]: [[f64; 2]; 4], arc: [f64; 2]) -> f64 {
     k.abs().atan2(side * (u[0] * v[0] + u[1] * v[1])).to_degrees()
 }
 
-fn turned(c: [f64; 2], w: f64, h: f64, angle: f64) -> [f64; 4] {
-    let (s, k) = angle.sin_cos();
-    let (w, h) = (w * k.abs() + h * s.abs(), w * s.abs() + h * k.abs());
-    [c[0] - w / 2.0, c[1] - h / 2.0, c[0] + w / 2.0, c[1] + h / 2.0]
-}
-
 fn square(b: [f64; 4]) -> Loop {
     vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+}
+
+fn spread(b: [f64; 4], xf: &Affine) -> [f64; 4] {
+    let start = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    square(b)
+        .into_iter()
+        .map(|p| xf.apply(p))
+        .fold(start, |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
 }
 
 fn shrunk(b: [f64; 4]) -> [f64; 4] {
@@ -1296,46 +1309,46 @@ fn spoken(text: &str) -> String {
     out
 }
 
-fn mask(m: &acadrust::entities::MText, at: [f64; 2], xf: &Affine2D) -> Loop {
-    let (text, scale) = (spoken(&crate::text::normal(&m.value)), xf.linear_scale());
-    let height = m.height * scale;
-    let given = m.rectangle_width > 0.0 && m.rectangle_width != NO_WIDTH;
-    let w = if given { m.rectangle_width * scale } else { text_width(&text, height) * 0.8 };
-    let h = height * (1.0 + 1.67 * (text.lines().count().max(1) as f64 - 1.0));
+fn paragraph(m: &acadrust::entities::MText, w: f64, h: f64, edge: f64) -> [f64; 4] {
     let place = m.attachment_point as i32;
     let (col, row) = ((place - 1).rem_euclid(3), (place - 1).div_euclid(3));
     let shift = [f64::from(1 - col) * w / 2.0, f64::from(row - 1) * h / 2.0];
-    let (s, k) = m.rotation.sin_cos();
-    let edge = (m.background_scale - 1.0).clamp(0.0, 4.0) * height;
     let (x, y) = (w / 2.0 + edge, h / 2.0 + edge);
-    square([shift[0] - x, shift[1] - y, shift[0] + x, shift[1] + y])
-        .into_iter()
-        .map(|p| [at[0] + k * p[0] - s * p[1], at[1] + s * p[0] + k * p[1]])
-        .collect()
+    [shift[0] - x, shift[1] - y, shift[0] + x, shift[1] + y]
+}
+
+fn text_plane(m: &acadrust::entities::MText, xf: &Affine) -> Affine {
+    let (s, c) = m.rotation.sin_cos();
+    let x = m.dwg_x_direction.as_ref().map_or([c, s, 0.0], spot);
+    let at = spot(&m.insertion_point);
+    xf.compose(&Affine::plane(x, spot(&m.normal), at).unwrap_or(Affine { t: at, ..Affine::identity() }))
+}
+
+fn mask(m: &acadrust::entities::MText, xf: &Affine) -> Loop {
+    let text = spoken(&crate::text::normal(&m.value));
+    let given = m.rectangle_width > 0.0 && m.rectangle_width != NO_WIDTH;
+    let w = if given { m.rectangle_width } else { text_width(&text, m.height) * 0.8 };
+    let h = m.height * (1.0 + 1.67 * (text.lines().count().max(1) as f64 - 1.0));
+    let edge = (m.background_scale - 1.0).clamp(0.0, 4.0) * m.height;
+    let plane = text_plane(m, xf);
+    square(paragraph(m, w, h, edge)).into_iter().map(|p| plane.apply(p)).collect()
 }
 
 fn text_width(text: &str, height: f64) -> f64 {
     text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * height * 0.75
 }
 
-fn text_area(text: &str, at: [f64; 2], height: f64, angle: f64, from_left: bool) -> [f64; 4] {
+fn text_area(text: &str, plane: &Affine, height: f64, from_left: bool) -> [f64; 4] {
     let w = text_width(crate::text::normal(text).trim(), height);
-    let (s, k) = angle.sin_cos();
-    let c =
-        if from_left { [at[0] + k * w / 2.0 - s * height / 2.0, at[1] + s * w / 2.0 + k * height / 2.0] } else { at };
-    turned(c, w, height, angle)
+    let from = if from_left { [0.0, 0.0] } else { [-w / 2.0, -height / 2.0] };
+    spread([from[0], from[1], from[0] + w, from[1] + height], plane)
 }
 
-fn mtext_area(m: &acadrust::entities::MText, at: [f64; 2], height: f64) -> [f64; 4] {
+fn mtext_area(m: &acadrust::entities::MText, xf: &Affine) -> [f64; 4] {
     let text = spoken(&crate::text::normal(&m.value));
     let rows = text.lines().count().max(1) as f64;
-    let (w, h) = (text_width(&text, height), height * (1.0 + 1.5 * (rows - 1.0)));
-    let place = m.attachment_point as i32;
-    let (col, row) = ((place - 1).rem_euclid(3), (place - 1).div_euclid(3));
-    let shift = [(1 - col) as f64 * w / 2.0, (row - 1) as f64 * h / 2.0];
-    let (s, k) = m.rotation.sin_cos();
-    let c = [at[0] + k * shift[0] - s * shift[1], at[1] + s * shift[0] + k * shift[1]];
-    turned(c, w, h, m.rotation)
+    let area = paragraph(m, text_width(&text, m.height), m.height * (1.0 + 1.5 * (rows - 1.0)), 0.0);
+    spread(area, &text_plane(m, xf))
 }
 
 fn own_lfac(common: &acadrust::entities::EntityCommon) -> Option<f64> {
@@ -1585,7 +1598,7 @@ fn lift_doc(name: &str, doc: &CadDocument, limits: &Limits) -> Result<SheetIR> {
         erase: None,
     };
 
-    let identity = Affine2D::identity();
+    let identity = Affine::identity();
     let paper = Look::paper();
     let has_model_space = doc.block_records.get("*Model_Space").is_some_and(|br| !br.entity_handles.is_empty());
 

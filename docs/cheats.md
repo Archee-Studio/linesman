@@ -123,6 +123,18 @@ drawing, a mask behind every dimension text, a thin hatch, a clip that hides not
 `tests/sheets.rs` reads real sheets with and without them. No line is lost on 17 sheets of a medium drive, 159 sheets of a
 large one and 20 sheets of ten real robot parts.
 
+## Mirrored drawings
+
+CAD programs save a mirrored shape with the direction `0,0,-1` and flipped coordinates. Measured on one bracket whose plain
+sheet scores 0.956.
+
+| Sheet | Before | Now |
+|---|---|---|
+| Circles and arcs saved mirrored, right on paper | 0.585 | 0.956 |
+| Holes saved as mirrored polylines, right on paper | 0.671 | 0.956 |
+| The whole view in one mirrored block, right on paper | 0 | 0.956 |
+| Marked as mirrored but not moved, wrong on paper | 0.956 | 0.585 |
+
 ## Honest mistakes
 
 A small mistake must cost its share and no more.
@@ -152,8 +164,6 @@ A small mistake must cost its share and no more.
 - Dark fills may hide up to 5 percent of the lines on a sheet and those lines still count.
 - White ellipses, splines, leaders and old polylines cover their whole box, which is more than they hide on paper.
 - A colour given twice is noticed in text DXF files, not in binary ones.
-- Mirrored coordinates are not read. AutoCAD can save mirrored shapes with the direction `0,0,-1`. A right drawing saved
-  that way scores too low, and holes put in the wrong place that way still count. This one comes first in the next version.
 - Lines marked as paper space inside model space still count.
-- A hole drawn as a polyline or an ellipse is not taken as a circle.
+- A hole drawn as an ellipse is not taken as a circle.
 - Text piled over a drawing costs almost nothing.

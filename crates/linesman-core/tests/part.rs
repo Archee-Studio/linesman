@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 mod common;
 
-use linesman_core::draw::{CENTER, DIMS, Ent, HIDDEN, Measure, OUTLINE, Sheet};
+use linesman_core::draw::{CENTER, DIMS, Ent, HATCH, HIDDEN, Measure, OUTLINE, Sheet};
 use linesman_core::dxf_ir::ingest_dxf_bytes;
 use linesman_core::families::{FAMILIES, plan, sample};
 use linesman_core::limits::Limits;
@@ -191,6 +191,25 @@ fn covered_lines_score_zero() {
         }
         for way in common::OPEN_WAYS {
             assert_eq!(show(family, way, &common::cover(&good, &part, way), &p), 1.0, "{family} {way}");
+        }
+    }
+}
+
+#[test]
+fn mirrored_coordinates_read_as_they_print() {
+    for family in FAMILIES {
+        let p = plan(family, &sample(family, 5, false)).unwrap();
+        let good = draft(&p).unwrap().sheet.to_dxf();
+        let part = [OUTLINE, HIDDEN, CENTER];
+        for way in common::MIRRORED_WAYS {
+            let layers = if way == "stored mirrored" { &[OUTLINE, HIDDEN, CENTER, HATCH, DIMS][..] } else { &part };
+            assert_eq!(show(family, way, &common::mirrored(&good, layers, way), &p), 1.0, "{family} {way}");
+        }
+        for way in common::HALF_MISPLACED_WAYS {
+            assert!(show(family, way, &common::mirrored(&good, &part, way), &p) < 0.5, "{family} {way}");
+        }
+        for way in common::MISPLACED_WAYS {
+            assert_eq!(show(family, way, &common::mirrored(&good, &part, way), &p), 0.0, "{family} {way}");
         }
     }
 }

@@ -67,3 +67,38 @@ fn no_visible_line_of_a_real_part_is_dropped() {
     println!("sheets | real parts | {files} files | {lines} lines");
     assert!(files > 0);
 }
+
+fn one(entity: &str, down: &str) -> linesman_core::dxf_ir::SheetIR {
+    let rows = format!("0 SECTION 2 ENTITIES {entity} {down} 0 ENDSEC 0 EOF");
+    let text = rows.split_whitespace().fold(String::new(), |all, w| all + w + "\n");
+    ingest_dxf_bytes("sheet.dxf", text.as_bytes(), &Limits::default()).unwrap()
+}
+
+const DOWN: &str = "210 0 220 0 230 -1";
+const SIDE: &str = "210 0 220 1 230 0";
+
+#[test]
+fn a_text_is_placed_in_its_own_plane() {
+    let word = |x: &str| format!("0 TEXT 8 0 10 0 20 0 11 {x} 21 20 40 5 1 ABC 72 1 73 2");
+    let (plain, mirrored) = (one(&word("70"), ""), one(&word("-70"), DOWN));
+    let (a, b) = (&plain.texts[0], &mirrored.texts[0]);
+    assert_eq!(a.anchor, [70.0, 20.0]);
+    assert_eq!(a.anchor, b.anchor);
+    assert!(a.area.iter().zip(b.area).all(|(p, q)| (p - q).abs() < 1e-9));
+    let from_left = one("0 TEXT 8 0 10 -70 20 20 40 5 1 ABC", DOWN);
+    assert!((from_left.texts[0].area[2] - 70.0).abs() < 1e-9);
+    let note = |down| one("0 MTEXT 8 0 10 70 20 20 40 5 71 5 1 ABC", down);
+    assert_eq!(note("").texts[0].anchor, note(DOWN).texts[0].anchor);
+}
+
+#[test]
+fn world_points_stay_and_a_tilted_circle_is_seen_from_above() {
+    let line = "0 LINE 8 0 10 5 20 6 11 7 21 8";
+    let (plain, marked) = (one(line, ""), one(line, DOWN));
+    assert_eq!((plain.segs[0].a, plain.segs[0].b), (marked.segs[0].a, marked.segs[0].b));
+    let ring = one("0 CIRCLE 8 0 10 30 20 4 30 9 40 2", SIDE);
+    assert!(ring.segs.iter().flat_map(|s| [s.a, s.b]).all(|p| (p[1] - 9.0).abs() < 1e-9));
+    let x = ring.segs.iter().map(|s| s.a[0]);
+    assert!((x.clone().fold(f64::MAX, f64::min) + 32.0).abs() < 1e-3);
+    assert!((x.fold(f64::MIN, f64::max) + 28.0).abs() < 1e-3);
+}

@@ -3,7 +3,8 @@
 mod common;
 
 use common::{
-    COVERED_WAYS, Folder, HIDDEN_WAYS, OPEN_WAYS, SEEN_WAYS, broken, cover, grid, huge, look, one_spot, scribble,
+    COVERED_WAYS, Folder, HALF_MISPLACED_WAYS, HIDDEN_WAYS, MIRRORED_WAYS, MISPLACED_WAYS, OPEN_WAYS, SEEN_WAYS,
+    broken, cover, grid, huge, look, mirrored, one_spot, scribble,
 };
 use linesman_core::cut::{Cut, cut_model, gen_cut, grade_cut, section_dxf, sources};
 use linesman_core::envelope::emit_envelope_step;
@@ -131,6 +132,12 @@ fn lines_that_do_not_print_score_zero() {
     }
     for way in SEEN_WAYS {
         assert_eq!(score(way, &look(&good, &["SECTION"], way)), 1.0, "{way}");
+    }
+    for way in MIRRORED_WAYS {
+        assert_eq!(score(way, &mirrored(&good, &["SECTION"], way)), 1.0, "{way}");
+    }
+    for way in MISPLACED_WAYS.into_iter().chain(HALF_MISPLACED_WAYS) {
+        assert_eq!(score(way, &mirrored(&good, &["SECTION"], way)), 0.0, "{way}");
     }
     for way in COVERED_WAYS {
         assert_eq!(score(way, &cover(&good, &["SECTION"], way)), 0.0, "{way}");

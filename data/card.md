@@ -34,7 +34,7 @@ Each folder in `tasks` is one job. `TASK.md` says what to draw, which files to h
 | cut | three views of a real robot part | the section that a tilted plane cuts through it |
 | drive | the duty of a machine with up to 10,012 parts | the sizes, the parts list and the drawings |
 
-`MANIFEST.json` lists the jobs and a checksum of every file.
+`MANIFEST.json` lists the jobs and a BLAKE3 checksum of every file.
 
 ## Getting graded
 
