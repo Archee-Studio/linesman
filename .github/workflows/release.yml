@@ -48,7 +48,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: cd dist && sha256sum *.whl > SHA256SUMS
+      - run: cd dist && sha256sum -- *.whl > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --prerelease --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
