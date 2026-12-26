@@ -1,0 +1,33 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "linesman-bench"
+version = "0.0.1"
+description = "Tests whether agents can draw machines"
+readme = ".github/pypi.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD-PARTY.md", "data/BSD-3-Clause.txt"]
+requires-python = ">=3.9"
+authors = [{ name = "Archee Studio" }]
+keywords = ["agents", "benchmark", "cad", "dxf", "mechanical engineering"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/Archee-Studio/linesman"
+Issues = "https://github.com/Archee-Studio/linesman/issues"
+Changelog = "https://github.com/Archee-Studio/linesman/blob/main/CHANGELOG.md"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/linesman-cli/Cargo.toml"
+locked = true
+strip = true
