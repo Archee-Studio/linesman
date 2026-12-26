@@ -10,6 +10,6 @@ linesman build --key my.key --out set
 linesman grade set answers --key my.key
 ```
 
-`set/tasks` holds one folder for each job. Your agent's files go in `answers`, in folders with the same names. Keep the key away from the agent, because it makes the answers.
+`set/tasks` holds one folder for each job. Your agent's files go in `answers`, in folders with the same names. This package can draw the reference sheets, so an agent that can run it can score without drawing. Give the agent its task folder and nothing else: no key, no package and no network.
 
 [The jobs, the rules and how the grading works](https://github.com/Archee-Studio/linesman).

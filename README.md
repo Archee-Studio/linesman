@@ -1,6 +1,8 @@
 <img alt="Perfectly wrong." src=".github/assets/banner.png">
 
 > **Pre-alpha.** The tasks and the scoring will change. Please don't quote a result yet.
+>
+> This repository also holds the code that draws the reference sheets. An agent that runs it can score full marks without drawing anything. In a fair run the agent gets the task folder and nothing else: no copy of this repository, no `linesman` command and no network. Whoever holds the key does the grading.
 
 ## Would you build what your agent drew?
 
@@ -11,7 +13,7 @@ uv tool install linesman-bench
 linesman build --key my.key --out set
 ```
 
-Each folder in `set/tasks` is one job. Give your agent that folder and nothing else, and put its files in `answers`, in a folder with the same name. Then grade them:
+Each folder in `set/tasks` is one job. Copy it to a place where the agent can't reach the key, this repository or the network. Put the files it makes in `answers`, in a folder with the same name. Then grade them:
 
 ```sh
 linesman grade set answers --key my.key
@@ -37,6 +39,6 @@ So we attack our own grader and [publish what worked](docs/cheats.md). If you ge
 
 ## Get graded
 
-You can grade yourself today, with a key of your own. The set we publish is graded by us, because the answers stay with us. [How that works, and what it can't prove yet](docs/grading.md).
+You can grade yourself today, with a key of your own. There is no public grading service yet. For the set we publish, we hold the key and grade by hand. [How that works, and what it can't prove yet](docs/grading.md).
 
 <sub>Photo: [NASA](https://images.nasa.gov/details/8108126)</sub>

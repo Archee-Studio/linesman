@@ -38,7 +38,7 @@ Each folder in `tasks` is one job. `TASK.md` says what to draw, which files to h
 
 ## Getting graded
 
-The answers are not here, and neither is the key that makes them. [How to get graded, and what that can't prove yet](https://github.com/Archee-Studio/linesman/blob/main/docs/grading.md).
+There is no public grading service yet. The answers are not here, and neither is the key that makes them, so for now we grade by hand. In a fair run the agent gets one task folder and nothing else: no copy of the grader and no network. The grader's code can draw the reference sheets. [How to get graded, and what that can't prove yet](https://github.com/Archee-Studio/linesman/blob/main/docs/grading.md).
 
 To practise, make a set of your own with `linesman build` and grade it yourself.
 
