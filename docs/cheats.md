@@ -152,3 +152,8 @@ A small mistake must cost its share and no more.
 - Dark fills may hide up to 5 percent of the lines on a sheet and those lines still count.
 - White ellipses, splines, leaders and old polylines cover their whole box, which is more than they hide on paper.
 - A colour given twice is noticed in text DXF files, not in binary ones.
+- Mirrored coordinates are not read. AutoCAD can save mirrored shapes with the direction `0,0,-1`. A right drawing saved
+  that way scores too low, and holes put in the wrong place that way still count. This one comes first in the next version.
+- Lines marked as paper space inside model space still count.
+- A hole drawn as a polyline or an ellipse is not taken as a circle.
+- Text piled over a drawing costs almost nothing.
