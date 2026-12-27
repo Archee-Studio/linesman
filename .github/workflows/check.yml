@@ -6,10 +6,30 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  queue: max
 jobs:
+  superseded:
+    if: github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      skip: ${{ steps.compare.outputs.skip }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if state=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main?per_page=1" --jq .status) && [[ "$state" == ahead ]]; then
+            echo "main has advanced past $GITHUB_SHA. Skipping the test matrix." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
   check:
+    needs: superseded
+    if: ${{ !cancelled() && needs.superseded.outputs.skip != 'true' }}
+    concurrency:
+      group: check-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
