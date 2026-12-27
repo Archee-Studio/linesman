@@ -9,7 +9,7 @@
 Linesman gives your agent a drawing job, takes back the file, and compares the lines in it with the part it should be. No language model does the judging, and a good explanation earns nothing.
 
 ```sh
-uv tool install linesman-bench --find-links https://github.com/Archee-Studio/linesman/releases/expanded_assets/v0.0.1
+uv tool install linesman-bench
 linesman build --key my.key --out set
 ```
 
