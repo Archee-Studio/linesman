@@ -22,7 +22,7 @@ We build the agents that build the machines that build the world, so that more p
 | Repository | How it connects |
 | --- | --- |
 | [gearbox](https://github.com/Archee-Studio/gearbox) | a worked example of the kind of machine the drive jobs ask for |
-| [vellum](https://github.com/Archee-Studio/vellum) | will read and write the DXF files an agent hands in |
+| [cadaver](https://github.com/Archee-Studio/cadaver) | will read and write the DXF files an agent hands in |
 | [archee-studio](https://github.com/Archee-Studio/archee-studio) | the app whose agents should pass this |
 
 ## Rules
