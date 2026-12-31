@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -26,7 +27,7 @@ jobs:
           fi
   check:
     needs: superseded
-    if: ${{ !cancelled() && needs.superseded.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.superseded.outputs.skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork) }}
     concurrency:
       group: check-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

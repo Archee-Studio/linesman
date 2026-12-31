@@ -41,4 +41,4 @@ We build the agents that build the machines that build the world, so that more p
 
 ## Check
 
-`just check` needs [just](https://just.systems) and [Bun](https://bun.sh). It checks the layout, the versions, the links and the text. `just test` needs [Rust](https://rustup.rs). It runs the tests, then makes the grader grade its own answers.
+`just check` needs [just](https://just.systems) and [Bun](https://bun.sh). It checks the layout, the versions, the links and the text. `just test` needs [Rust](https://rustup.rs). It runs the tests, then makes the grader grade its own answers. GitHub runs it after the merge, and before that only for a pull request from a fork, once one of us starts it.
