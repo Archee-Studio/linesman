@@ -8,7 +8,7 @@ version = "0.0.1"
 description = "Tests whether agents can draw machines"
 readme = ".github/pypi.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "THIRD-PARTY.md", "data/BSD-3-Clause.txt"]
+license-files = ["LICENSE", "NOTICE", "data/BSD-3-Clause.txt"]
 requires-python = ">=3.9"
 authors = [{ name = "Archee Studio" }]
 keywords = ["agents", "benchmark", "cad", "dxf", "mechanical engineering"]

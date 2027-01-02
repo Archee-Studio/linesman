@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const allowed = new Set([
-  ".gitattributes", ".github", ".gitignore", "AGENTS.md", "CHANGELOG.md", "Cargo.lock", "Cargo.toml", "LICENSE", "NOTICE",
-  "README.md", "SECURITY.md", "THIRD-PARTY.md", "VERSION", "crates", "data", "docs", "justfile", "pyproject.toml",
+  ".gitattributes", ".github", ".gitignore", "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "Cargo.lock", "Cargo.toml", "LICENSE", "NOTICE",
+  "README.md", "SECURITY.md", "VERSION", "crates", "data", "docs", "justfile", "pyproject.toml",
   "rustfmt.toml",
 ]);
 const problems: string[] = [];
@@ -32,9 +32,9 @@ for (const [, name, found] of read("Cargo.lock").matchAll(/name = "(linesman-\w+
 }
 if (!read("CHANGELOG.md").includes(`\n## ${version}\n`)) problems.push(`CHANGELOG.md has nothing about ${version}`);
 
-const crates = new Set(read("THIRD-PARTY.md").match(/crates\.io\/crates\/[\w-]+\/[^)]+/g));
+const crates = new Set(read("NOTICE").match(/crates\.io\/crates\/[\w-]+\/[^)\s]+/g));
 for (const [, name, found] of read("Cargo.lock").matchAll(/name = "(.+)"\nversion = "(.+)"\nsource/g)) {
-  if (!crates.has(`crates.io/crates/${name}/${found}`)) problems.push(`THIRD-PARTY.md lacks ${name} ${found}; run just licences`);
+  if (!crates.has(`crates.io/crates/${name}/${found}`)) problems.push(`NOTICE lacks ${name} ${found}; run just licences`);
 }
 
 for (const path of files.filter((name) => /\.(rs|toml|ts)$/.test(name))) {
@@ -42,7 +42,7 @@ for (const path of files.filter((name) => /\.(rs|toml|ts)$/.test(name))) {
   if (mark.test(read(path))) problems.push(`${path} has a comment; put the reason in docs`);
 }
 
-for (const path of files.filter((name) => name.endsWith(".md") && name !== "THIRD-PARTY.md")) {
+for (const path of files.filter((name) => name.endsWith(".md") && name !== "NOTICE")) {
   for (const [, link = ""] of read(path).matchAll(/(?:\]\(|(?:src|srcset|href)=")([^)"\s]+)/g)) {
     const target = link.split("#")[0] ?? "";
     if (!target || /^(https?|mailto):/.test(target)) continue;

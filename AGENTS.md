@@ -15,7 +15,7 @@ We build the agents that build the machines that build the world, so that more p
 | `docs/grading.md` | how someone outside is graded, and what that can't prove |
 | `docs/release.md` | how a version and its set of jobs go out |
 | `data` | the open models behind the cut jobs, their licence, and the dataset card |
-| `THIRD-PARTY.md` | licences of the crates inside the command |
+| `NOTICE` | licences and attribution, including every crate inside the command |
 
 ## Around it
 
