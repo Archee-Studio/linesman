@@ -1,0 +1,27 @@
+allowed_root = [
+  ".gitattributes",
+  ".github",
+  ".gitignore",
+  "AGENTS.md",
+  "CHANGELOG.md",
+  "CLAUDE.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "LICENSE",
+  "NOTICE",
+  "README.md",
+  "SECURITY.md",
+  "VERSION",
+  "crates",
+  "data",
+  "docs",
+  "justfile",
+  "pyproject.toml",
+  "rustfmt.toml",
+]
+forbid_ext = [".dxf", ".dwg", ".step", ".stp", ".stl", ".key"]
+version_sync = ["Cargo.toml", "pyproject.toml"]
+cargo_lock_prefix = "linesman-"
+forbid_comments_ext = [".rs", ".toml", ".ts"]
+require_changelog_version = true
+require_notice_crates = true

@@ -13,19 +13,8 @@ concurrency:
 jobs:
   check:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || contains(github.event.pull_request.labels.*.name, 'run-ci')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
-        with:
-          tool: just
-      - run: just check
-      - run: just test
+    uses: Archee-Studio/.github/.github/workflows/base-check.yml@main
+    with:
+      run_shared_check: true
+      cmd: just test
+      os: '["ubuntu-latest", "windows-latest"]'

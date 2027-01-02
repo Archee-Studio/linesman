@@ -1,7 +1,8 @@
 linesman := env("LINESMAN", "cargo run --release --quiet --bin linesman --")
+checker := env("ARCHEE_CHECK", "../.github/.github/scripts/check.ts")
 
 check:
-    bun run .github/check.ts
+    bun run {{checker}}
 
 test:
     cargo fmt --check
