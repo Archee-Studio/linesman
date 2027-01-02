@@ -29,11 +29,13 @@ There is no leaderboard, and no result to quote, until this is past pre-alpha.
 
 ## What this can't prove yet
 
-- **How the answers were made.** Nobody watches the run. A person could have drawn them.
-- **That the agent didn't use our own code.** To know what a right answer looks like, the grader has to be able to draw one, and its code is public. Someone who feeds it a part, review or drive job can score full marks. Until we run the agents ourselves, in a sealed place, we rely on your word.
-- **That the cut jobs are new to it.** They come from public models. An agent that finds the original can cut it instead of reading the views.
-- **That the set is still fresh.** Once published, it can end up in training data. A new version gets a new key and new jobs.
-- **Small differences.** A set has fewer than forty jobs, so one lucky answer moves the score.
-- **That we are fair to ourselves.** We hold the key, and we make agents too. A result for one of our own agents deserves more doubt, not less.
+| Limit | Why |
+| --- | --- |
+| How the answers were made | Nobody watches the run; a person could have drawn them |
+| That the agent didn't use our own code | The grader draws reference sheets and its code is public, so until we run agents in a sealed place we rely on your word |
+| That the cut jobs are new to it | Cut jobs come from public models, so an agent that finds the original can cut it instead of reading the views |
+| That the set is still fresh | Once published, a set can enter training data; each new version gets a new key and new jobs |
+| Small differences | A set has fewer than forty jobs, so one lucky answer moves the score |
+| That we are fair to ourselves | We hold the key and build agents too, so a score for our own agent deserves more doubt, not less |
 
 The next step is a sealed run that we start and anyone can repeat. Ideas are welcome in an issue.
